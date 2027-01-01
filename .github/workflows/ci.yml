@@ -14,9 +14,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: License and spec are present
+      - name: License, spec and README are present
         run: |
           head -1 LICENSE | grep -q 'MITNC-1.0'
           test -s docs/spec.md
+          test -s README.md
       - name: Workflow files are valid YAML
         run: python3 -c "import sys,yaml;[yaml.safe_load(open(f)) for f in sys.argv[1:]]" .github/workflows/*.yml

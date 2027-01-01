@@ -1,0 +1,37 @@
+# Lucid
+
+Lucid takes beautiful screenshots and screen recordings on your Mac and shares them from a backend you own.
+
+- A Swift Mac app for polished screenshots, screen and camera recordings, and annotation both on stills and while recording.
+- A TypeScript backend on Cloudflare that stores your captures in your own account, backs them up off the Mac and serves share links.
+- Automatic verbatim transcripts, AI descriptions, summaries and highlights for every capture, searchable through Minerva, a separate self-hosted library and search service.
+- An MCP server so agents can search and use your captures.
+
+## Status
+
+Spec and early build. The [spec](docs/spec.md) is written and the first pieces are being built; nothing is ready to install yet. The studio editor on the Mac comes first, then cloud sharing, AI processing and search (see the [roadmap](docs/spec.md#5-roadmap)).
+
+The [eleven settled decisions](docs/spec.md#3-the-eleven-settled-decisions) record what has been chosen and why.
+
+## Layout
+
+Planned:
+
+| Path | What it holds |
+| --- | --- |
+| `mac/` | The Mac app, in Swift |
+| `worker/` | The Cloudflare Worker that stores and shares captures, in TypeScript |
+| `docs/` | The spec |
+| `.github/workflows/` | CI and pull request previews |
+
+## Building
+
+There is no code to build yet. Once `mac/` and `worker/` exist, each gets its own build and test instructions here, and CI runs them on every pull request that touches it.
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+Lucid is source-available under the MIT + NO CLAUDE License ([MITNC-1.0](LICENSE)). It is not an OSI-approved open source license: it grants MIT-style rights to everyone except the excluded parties named in the license. Read [LICENSE](LICENSE) before using or redistributing the code.
