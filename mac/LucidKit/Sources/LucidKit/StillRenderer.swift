@@ -10,6 +10,44 @@ public struct StyledStill: @unchecked Sendable {
     /// Pixels per point, for the PNG's resolution: the screenshot's own for the ratio presets, 1 for social sizes.
     public var scale: CGFloat
     public var layout: StillLayout
+    /// The screenshot pixel under the card's top-left pixel; negative where balancing added a margin.
+    public var cardOrigin: CGPoint = .zero
+
+    /// The screenshot pixel under a canvas pixel, both with y counted down from the top.
+    public func sourcePoint(forCanvas point: CGPoint) -> CGPoint {
+        CGPoint(
+            x: (point.x - layout.content.minX) / layout.scale + cardOrigin.x,
+            y: (point.y - layout.content.minY) / layout.scale + cardOrigin.y
+        )
+    }
+
+    /// The screenshot pixels the card shows, y down from the top.
+    public var cardSourceRect: CGRect {
+        CGRect(origin: cardOrigin, size: CGSize(width: layout.content.width / layout.scale, height: layout.content.height / layout.scale))
+    }
+
+    /// The canvas pixel over a screenshot pixel.
+    public func canvasPoint(forSource point: CGPoint) -> CGPoint {
+        CGPoint(
+            x: (point.x - cardOrigin.x) * layout.scale + layout.content.minX,
+            y: (point.y - cardOrigin.y) * layout.scale + layout.content.minY
+        )
+    }
+}
+
+/// How balancing trims a screenshot: the content kept, the margin put back around it and its colour.
+public struct BalanceCrop: Equatable, Sendable {
+    public var bounds: PixelRect
+    public var inset: Int
+    public var border: RGBA8
+
+    /// The screenshot pixel under the balanced card's top-left pixel.
+    public var cardOrigin: CGPoint { CGPoint(x: bounds.x - inset, y: bounds.y - inset) }
+
+    /// The screenshot pixels the balanced card shows, margin included; it can reach past the screenshot's edges.
+    public var sourceRect: CGRect {
+        CGRect(x: bounds.x - inset, y: bounds.y - inset, width: bounds.width + 2 * inset, height: bounds.height + 2 * inset)
+    }
 }
 
 /// Draws a screenshot on its background, off-screen, with Core Graphics and Core Image only.
@@ -18,16 +56,19 @@ public enum StillRenderer {
     /// One Core Image context for every render; it is safe to share across threads and costly to create.
     static let ciContext = CIContext(options: [.workingColorSpace: colorSpace, .outputColorSpace: colorSpace, .cacheIntermediates: false])
 
-    /// Styles `source`, a screenshot taken at `scale` pixels per point. `wallpaper` is used only by the wallpaper
-    /// background; without one it falls back to the first gradient.
-    public static func render(_ source: CGImage, scale: CGFloat, style: StillStyle, wallpaper: CGImage? = nil) -> StyledStill? {
-        guard let card = style.balance ? balanced(source) : source else { return nil }
-        return render(card: card, scale: scale, style: style, wallpaper: wallpaper)
+    /// Styles `source`, a screenshot taken at `scale` pixels per point, with `marks` burned in first.
+    /// `wallpaper` is used only by the wallpaper background; without one it falls back to the first gradient.
+    public static func render(_ source: CGImage, marks: [StillMark] = [], scale: CGFloat, style: StillStyle, wallpaper: CGImage? = nil) -> StyledStill? {
+        guard let redacted = StillMarkRenderer.burn(marks, into: source) else { return nil }
+        let crop = style.balance ? balanceCrop(source) : nil
+        guard let card = balanced(redacted, crop: crop) else { return nil }
+        return render(card: card, cardOrigin: crop?.cardOrigin ?? .zero, scale: scale, style: style, wallpaper: wallpaper)
     }
 
-    /// Styles a card that is already balanced, or the screenshot itself when balance is off, so the editor can
-    /// balance a screenshot once and reuse it while other controls change.
-    static func render(card: CGImage, scale: CGFloat, style rawStyle: StillStyle, wallpaper: CGImage?) -> StyledStill? {
+    /// Styles a card that is already redacted and balanced, or the redacted screenshot itself when balance is off,
+    /// so the editor can reuse them while other controls change.
+    static func render(card redacted: RedactedImage, cardOrigin: CGPoint, scale: CGFloat, style rawStyle: StillStyle, wallpaper: CGImage?) -> StyledStill? {
+        let card = redacted.image
         let style = rawStyle.clamped
         let layout = StillComposition.layout(content: PixelSize(width: card.width, height: card.height), aspect: style.aspect)
         let canvas = layout.canvas
@@ -65,30 +106,54 @@ public enum StillRenderer {
         context.restoreGState()
 
         guard let image = context.makeImage() else { return nil }
-        return StyledStill(image: image, scale: style.aspect.fixedSize == nil ? scale : 1, layout: layout)
+        return StyledStill(image: image, scale: style.aspect.fixedSize == nil ? scale : 1, layout: layout, cardOrigin: cardOrigin)
     }
 
     /// Trims the screenshot's empty borders and gives the content even margins of the same colour.
     /// Returns the screenshot unchanged when it has nothing to trim against or no edge to trim, such as a display
     /// capture, so only a real empty border is ever replaced by a margin.
     public static func balanced(_ source: CGImage) -> CGImage? {
+        guard let crop = balanceCrop(source) else { return source }
+        return cropped(source, crop: crop)
+    }
+
+    /// How balancing trims `source`, or nil when it leaves it as it is. Judged on the screenshot alone, so marks
+    /// never move the card.
+    public static func balanceCrop(_ source: CGImage) -> BalanceCrop? {
         guard let pixels = PixelBuffer(source) else { return nil }
         guard
             let (bounds, border) = StillComposition.contentBounds(of: pixels), border.a == 255,
             bounds != PixelRect(x: 0, y: 0, width: pixels.width, height: pixels.height)
-        else { return source }
-        let inset = StillComposition.inset(for: bounds.size)
+        else { return nil }
+        return BalanceCrop(bounds: bounds, inset: StillComposition.inset(for: bounds.size), border: border)
+    }
+
+    /// The redacted screenshot trimmed as `crop` says, or as it is when `crop` is nil.
+    static func balanced(_ image: RedactedImage, crop: BalanceCrop?) -> RedactedImage? {
+        guard let crop else { return image }
+        return image.derived { cropped($0, crop: crop) }
+    }
+
+    /// The content plus as much of its margin as the image has, over the border colour, so marks drawn in the
+    /// margin stay in the card.
+    static func cropped(_ source: CGImage, crop: BalanceCrop) -> CGImage? {
+        let bounds = crop.bounds
+        let inset = crop.inset
         let size = PixelSize(width: bounds.width + 2 * inset, height: bounds.height + 2 * inset)
+        let card = crop.sourceRect
+        let kept = card.intersection(CGRect(x: 0, y: 0, width: source.width, height: source.height))
         guard
-            let crop = source.cropping(to: CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height)),
+            !kept.isEmpty,
+            let trimmed = source.cropping(to: kept),
             let context = CGContext(
                 data: nil, width: size.width, height: size.height, bitsPerComponent: 8, bytesPerRow: 0,
                 space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             )
         else { return nil }
-        context.setFillColor(border.rgba.cgColor)
+        context.setFillColor(crop.border.rgba.cgColor)
         context.fill(CGRect(x: 0, y: 0, width: size.width, height: size.height))
-        context.draw(crop, in: CGRect(x: inset, y: inset, width: bounds.width, height: bounds.height))
+        // Core Graphics counts y up from the bottom of the card.
+        context.draw(trimmed, in: CGRect(x: kept.minX - card.minX, y: card.maxY - kept.maxY, width: kept.width, height: kept.height))
         return context.makeImage()
     }
 
@@ -135,10 +200,19 @@ public enum StillRenderer {
 
     /// The styled image as PNG bytes, recording its density so it opens at its point size.
     public static func pngData(_ still: StyledStill) -> Data? {
+        pngData(still.image, scale: still.scale)
+    }
+
+    /// A redacted screenshot as PNG bytes at `scale` pixels per point.
+    public static func pngData(_ redacted: RedactedImage, scale: CGFloat) -> Data? {
+        pngData(redacted.image, scale: scale)
+    }
+
+    static func pngData(_ image: CGImage, scale: CGFloat) -> Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
-        let dpi = 72 * still.scale
-        CGImageDestinationAddImage(destination, still.image, [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi] as CFDictionary)
+        let dpi = 72 * scale
+        CGImageDestinationAddImage(destination, image, [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi] as CFDictionary)
         return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 }

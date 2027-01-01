@@ -22,6 +22,8 @@ public struct LibraryItem: Identifiable, Equatable, Sendable {
 public final class CaptureLibrary {
     public let folder: URL
     public private(set) var items: [LibraryItem] = []
+    /// Per screenshot file name, goes up each time its marks are saved, so its thumbnail alone redraws with them.
+    private var marksRevisions: [String: Int] = [:]
 
     private let fileManager: FileManager
 
@@ -102,17 +104,39 @@ public final class CaptureLibrary {
         return url
     }
 
+    /// Saves the marks beside the screenshot.
+    public func saveAnnotations(_ annotations: StillAnnotations, for item: LibraryItem) throws {
+        try annotations.write(for: item.url)
+        marksRevisions[item.url.lastPathComponent, default: 0] += 1
+    }
+
+    /// How many times this screenshot's marks were saved since the library opened.
+    public func marksRevision(for item: LibraryItem) -> Int {
+        marksRevisions[item.url.lastPathComponent] ?? 0
+    }
+
     /// Moves the file to the Trash, so a mistaken delete can be undone in Finder. Returns where it went.
     @discardableResult
     public func delete(_ item: LibraryItem) throws -> URL? {
         var trashed: NSURL?
         try fileManager.trashItem(at: item.url, resultingItemURL: &trashed)
         items.removeAll { $0.url == item.url }
+        // Its marks go with it, so a later screenshot of the same name never picks them up.
+        let marks = StillAnnotations.url(for: item.url)
+        if fileManager.fileExists(atPath: marks.path) { try fileManager.trashItem(at: marks, resultingItemURL: nil) }
         return trashed as URL?
     }
 
     /// Puts the image on the pasteboard, as PNG data and as the file, so it pastes into editors and Finder.
+    /// A screenshot with marks is copied with them burned in, as PNG data only: the file itself is the unmasked
+    /// original.
     public func copy(_ item: LibraryItem, to pasteboard: NSPasteboard = .general) throws {
+        if let marks = try StillAnnotations.read(for: item.url)?.marks, !marks.isEmpty {
+            let (redacted, scale) = try StillMarkRenderer.redacted(at: item.url)
+            guard let data = StillRenderer.pngData(redacted, scale: scale) else { throw LibraryError.cannotCopy(item.url) }
+            copy(png: data, to: pasteboard)
+            return
+        }
         let data = try Data(contentsOf: item.url)
         copy(png: data, file: item.url, to: pasteboard)
     }
@@ -154,10 +178,12 @@ public final class CaptureLibrary {
 
 public enum LibraryError: LocalizedError, Equatable {
     case cannotWrite(URL)
+    case cannotCopy(URL)
 
     public var errorDescription: String? {
         switch self {
         case .cannotWrite(let url): "Lucid could not save \(url.lastPathComponent)."
+        case .cannotCopy(let url): "Lucid could not copy \(url.lastPathComponent)."
         }
     }
 }

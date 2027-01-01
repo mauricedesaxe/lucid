@@ -13,7 +13,8 @@ import sys
 JOBS: dict[str, tuple[str, ...]] = {
     "ci": (".github/*", "ci/*"),
     "docs": ("docs/*", "LICENSE", "*.md"),
-    "mac": ("mac/*",),
+    # LucidKit's tests decode the example in the annotations format document.
+    "mac": ("mac/*", "docs/annotations.md"),
     "worker": ("worker/*",),
 }
 # A change to what chooses or defines the jobs can break any of them, so it runs them all.
