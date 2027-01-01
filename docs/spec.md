@@ -126,7 +126,7 @@ Per the project's CI-first rule: GitHub Actions, no custom local systems, simple
 
 - `.github/workflows/ci.yml` runs on pull requests and pushes to `main`. Today it checks that the license, spec and workflows are intact. Each stage adds its own jobs: Swift build and tests on a macOS runner for the Mac app, typecheck and tests for the Worker.
 - `.github/workflows/preview.yml` deploys a Cloudflare Worker preview for each pull request, using `wrangler versions upload`, and comments the preview URL. It does nothing until a Worker (`wrangler.jsonc`) and the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets exist.
-- The repository lives on GitHub as `lucid` (private for now), and the workflows run there.
+- The repository is public on GitHub as `lucid`, and the workflows run there.
 
 ## 7. Sources
 
