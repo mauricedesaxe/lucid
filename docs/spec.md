@@ -2,7 +2,7 @@
 
 This is the source of truth for what we are building. It records the product idea, the eleven decisions settled so far, the architecture and the roadmap. When code and this document disagree, change one of them on purpose, in a commit that says which.
 
-Status: spec only. No product code exists yet.
+Status: building. The Mac app shell (menu bar app and permission onboarding) lives in `mac/`, and the `mac` job in `ci.yml` builds and tests it.
 
 Name: Lucid. The product owner chose it; it is decided. Lucid is the product name throughout, and the repository is named lucid.
 
@@ -118,7 +118,7 @@ Studio first, verified at every stage. CI and Cloudflare previews exist from the
 | 4. Minerva | Capture collection sync (decision 8), search, MCP, agent replies | A prior mark is found among near-duplicates by meaning |
 | 5. Teams | Multi-user workspaces and RBAC after LIB-42 ships; optional Loom and Cap importers | Workspace isolation and audit tested |
 
-No code starts until the product owner says to kick off the build.
+The product owner kicked off the build on 1 January 2027; it proceeds stage by stage as above.
 
 ## 6. CI and previews
 
