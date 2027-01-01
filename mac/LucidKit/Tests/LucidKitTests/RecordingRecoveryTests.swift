@@ -58,6 +58,7 @@ extension RecordingFixtureTests {
             #expect(library.recordings().map(\.folder.lastPathComponent) == [folder.lastPathComponent])
             #expect(library.interruptedFolders().isEmpty)
             #expect(manifest.stoppedEarly == reason)
+            #expect(manifest.audio != nil && manifest.missing.isEmpty, "\(manifest.missing)")
             let video = AVURLAsset(url: folder.appending(path: RecordingPackager.videoFile))
             let track = try #require(try await video.loadTracks(withMediaType: .video).first)
             let kept = try await track.load(.timeRange).duration.seconds

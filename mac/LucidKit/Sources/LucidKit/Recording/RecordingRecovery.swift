@@ -62,6 +62,10 @@ public enum RecordingRecovery {
         var recovered: [URL] = []
         for folder in folders {
             guard let session = RecordingSession.read(from: folder) else { continue }
+            // A full disk may have stopped the writers just before Lucid quit.
+            for file in [RecordingPackager.videoFile, RecordingPackager.cameraFile] {
+                RecordingWriter.dropIncompleteFragments(folder.appending(path: file))
+            }
             let input = RecordingPackager.Input(
                 folder: folder, createdAt: session.createdAt, target: session.target, options: session.options,
                 camera: session.camera.map { .init(device: $0.device, options: $0.options, result: nil) },
