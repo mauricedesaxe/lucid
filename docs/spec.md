@@ -2,7 +2,7 @@
 
 This is the source of truth for what we are building. It records the product idea, the eleven decisions settled so far, the architecture and the roadmap. When code and this document disagree, change one of them on purpose, in a commit that says which.
 
-Status: spec only. No product code exists yet.
+Status: building. The Mac app shell (menu bar app and permission onboarding) lives in `mac/`, and the `mac` job in `ci.yml` builds and tests it.
 
 Name: Lucid. The product owner chose it; it is decided. Lucid is the product name throughout, and the repository is named lucid.
 
@@ -118,13 +118,13 @@ Studio first, verified at every stage. CI and Cloudflare previews exist from the
 | 4. Minerva | Capture collection sync (decision 8), search, MCP, agent replies | A prior mark is found among near-duplicates by meaning |
 | 5. Teams | Multi-user workspaces and RBAC after LIB-42 ships; optional Loom and Cap importers | Workspace isolation and audit tested |
 
-No code starts until the product owner says to kick off the build.
+The product owner kicked off the build on 1 January 2027; it proceeds stage by stage as above.
 
 ## 6. CI and previews
 
 Per the project's CI-first rule: GitHub Actions, no custom local systems, simple, and the right checks at the right times.
 
-- `.github/workflows/ci.yml` runs on pull requests, pushes to `main` and manual dispatch. Its first job, `changes`, reads which paths a change touches (`ci/changes.py`) and each later job runs only for its own paths: `ci-checks` for `.github/` and `ci/`, `repo-checks` for the docs, README and license, `mac` for `mac/`, `worker` (typecheck and tests) for `worker/`. A change to `ci.yml` or `ci/changes.py` runs every job. Each stage adds its own jobs, such as the Swift build and tests in `mac` for the Mac app.
+- `.github/workflows/ci.yml` runs on pull requests, pushes to `main` and manual dispatch. Its first job, `changes`, reads which paths a change touches (`ci/changes.py`) and each later job runs only for its own paths: `ci-checks` for `.github/` and `ci/`, `repo-checks` for the docs, README and license, `mac` for `mac/`, `worker` (typecheck and tests) for `worker/`. A change to `ci.yml` or `ci/changes.py` runs every job. The `mac` job runs LucidKit's tests, builds Lucid.app, checks its ad-hoc signature and uploads it as the `Lucid-app` artifact.
 - Every job runs on the owner's self-hosted runners, never on GitHub-hosted machines: Linux jobs on `[self-hosted, linux, lucid-linux]` (two slots on the owner's Linux server, 4 CPUs and 4 GB each) and macOS jobs on `[self-hosted, macOS, lucid-macos]` (the owner's Mac).
 - The repository is public and its runners are the owner's machines. In this repository's own workflow files, every job starts only when the owner's account (`mauricedesaxe`) started the run and re-ran it, and never for a pull request from a fork. Each job repeats the guard in its own `if`; workflows listen only to `pull_request`, `push` and `workflow_dispatch`, never `pull_request_target`. `ci/test_workflow_guards.py` runs every job's guard against every combination of event, actor and fork in its bound, so a new job without the guard fails CI.
 - A pull request from a fork runs the fork's own copy of the workflow files, which can drop the guard. What stops forks is GitHub's approval hold: every outside contributor's run waits for the owner's approval. Approving a fork's run runs that fork's code on the owner's machines, so approve one only after reading its workflow changes.
