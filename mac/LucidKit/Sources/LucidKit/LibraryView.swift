@@ -1,44 +1,59 @@
 import AppKit
 import SwiftUI
 
-/// The library window: every saved screenshot, newest first, with copy, reveal and delete.
+/// The library window: every saved screenshot and recording, newest first. Screenshots have copy,
+/// reveal and delete; recordings have play and reveal.
 public struct LibraryView: View {
     let screenshots: ScreenshotController
+    let recordings: RecordingController?
     @State private var failure: String?
+    @State private var savedRecordings: [LibraryRecording] = []
 
     private var library: CaptureLibrary { screenshots.library }
 
-    public init(screenshots: ScreenshotController) {
+    public init(screenshots: ScreenshotController, recordings: RecordingController? = nil) {
         self.screenshots = screenshots
+        self.recordings = recordings
+    }
+
+    private var entries: [LibraryEntry] {
+        (library.items.map(LibraryEntry.screenshot) + savedRecordings.map(LibraryEntry.recording))
+            .sorted { $0.created > $1.created }
     }
 
     public var body: some View {
         Group {
-            if library.items.isEmpty {
+            if entries.isEmpty {
                 ContentUnavailableView(
                     "No Captures Yet",
                     systemImage: "photo.on.rectangle.angled",
-                    description: Text("Press \(screenshots.shortcut.description) or choose New Screenshot from the menu bar. Screenshots are saved on this Mac only.")
+                    description: Text("Press \(screenshots.shortcut.description) or choose New Screenshot or New Recording from the menu bar. Captures are saved on this Mac only.")
                 )
             } else {
                 ScrollViewReader { proxy in
-                    List(library.items) { item in
-                        LibraryRow(item: item) { action in perform(action, on: item) }
-                            .contextMenu {
-                                ForEach(LibraryAction.allCases) { action in
-                                    Button(action.title) { perform(action, on: item) }
+                    List(entries) { entry in
+                        switch entry {
+                        case .screenshot(let item):
+                            LibraryRow(item: item) { action in perform(action, on: item) }
+                                .contextMenu {
+                                    ForEach(LibraryAction.allCases) { action in
+                                        Button(action.title) { perform(action, on: item) }
+                                    }
                                 }
-                            }
+                        case .recording(let recording):
+                            RecordingRow(recording: recording)
+                        }
                     }
-                    // A new shot is inserted above the rows in view; scroll up so it shows.
-                    .onChange(of: library.items.first?.id) { _, newest in
+                    // A new capture is inserted above the rows in view; scroll up so it shows.
+                    .onChange(of: entries.first?.id) { _, newest in
                         if let newest { proxy.scrollTo(newest, anchor: .top) }
                     }
                 }
             }
         }
-        .frame(minWidth: 480, minHeight: 320)
+        .frame(minWidth: 560, minHeight: 320)
         .onAppear { library.reload() }
+        .task(id: [screenshots.libraryOpenings, recordings?.libraryVersion ?? 0]) { savedRecordings = recordings?.library.recordings() ?? [] }
         .alert("Lucid", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") { failure = nil }
         } message: {
@@ -55,6 +70,26 @@ public struct LibraryView: View {
             }
         } catch {
             failure = error.localizedDescription
+        }
+    }
+}
+
+/// One row of the library: a screenshot or a recording.
+enum LibraryEntry: Identifiable {
+    case screenshot(LibraryItem)
+    case recording(LibraryRecording)
+
+    var id: URL {
+        switch self {
+        case .screenshot(let item): item.id
+        case .recording(let recording): recording.id
+        }
+    }
+
+    var created: Date {
+        switch self {
+        case .screenshot(let item): item.created
+        case .recording(let recording): recording.manifest.createdAt
         }
     }
 }

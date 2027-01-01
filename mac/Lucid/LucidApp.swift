@@ -5,6 +5,7 @@ import SwiftUI
 struct LucidApp: App {
     @State private var permissions = PermissionsModel.live()
     @State private var screenshots: ScreenshotController
+    @State private var recording: RecordingController
     private let welcome = WelcomeStore()
 
     var body: some Scene {
@@ -18,6 +19,20 @@ struct LucidApp: App {
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(welcome.needsWelcome ? .presented : .suppressed)
 
+        Window("New Recording", id: SceneID.newRecording) {
+            NewRecordingView(controller: recording)
+        }
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
+
+        Window("Recording", id: SceneID.recordingControls) {
+            RecordingControlsView(controller: recording)
+        }
+        .windowStyle(.plain)
+        .windowResizability(.contentSize)
+        .windowLevel(.floating)
+        .defaultLaunchBehavior(.suppressed)
+
         Settings {
             SettingsView(model: permissions, screenshots: screenshots)
         }
@@ -25,8 +40,11 @@ struct LucidApp: App {
 
     init() {
         // Register the global shortcut at launch, before any menu or window opens.
-        let controller = ScreenshotController()
+        let recording = RecordingController()
+        let controller = ScreenshotController(recordings: recording)
         controller.start()
+        recording.showLibrary = { controller.showLibrary() }
         _screenshots = State(initialValue: controller)
+        _recording = State(initialValue: recording)
     }
 }

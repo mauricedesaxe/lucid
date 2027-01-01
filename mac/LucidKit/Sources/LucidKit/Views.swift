@@ -5,12 +5,16 @@ import SwiftUI
 public enum SceneID {
     public static let welcome = "welcome"
     public static let library = "library"
+    public static let newRecording = "new-recording"
+    public static let recordingControls = "recording-controls"
 }
 
 extension PermissionsModel {
     /// A model reading macOS and opening System Settings through the workspace.
     public static func live() -> PermissionsModel {
         PermissionsModel(reader: SystemPermissionReader()) { url in
+            // Lucid is listed under Input Monitoring only once it has asked.
+            if url == Permission.inputMonitoring.settingsURL { _ = CGRequestListenEventAccess() }
             NSWorkspace.shared.open(url)
         }
     }
@@ -18,6 +22,7 @@ extension PermissionsModel {
 
 /// The menu bar menu. Each item brings Lucid forward before it opens a window.
 public struct LucidMenu: View {
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
     private let screenshots: ScreenshotController
@@ -44,7 +49,8 @@ public struct LucidMenu: View {
         case .newScreenshot:
             screenshots.takeScreenshot()
         case .newRecording:
-            break
+            NSApp.activate()
+            openWindow(id: SceneID.newRecording)
         case .openLibrary:
             screenshots.showLibrary()
         case .settings:
@@ -92,7 +98,7 @@ struct PermissionRow: View {
     }
 }
 
-/// The three permissions, refreshed while visible so a change in System Settings shows.
+/// Every permission Lucid asks for, refreshed while visible so a change in System Settings shows.
 public struct PermissionsList: View {
     let model: PermissionsModel
 
@@ -197,4 +203,3 @@ public struct SettingsView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 }
-

@@ -19,6 +19,8 @@ public struct SystemPermissionReader: PermissionReading {
             Self.state(from: AVCaptureDevice.authorizationStatus(for: .video))
         case .microphone:
             Self.state(from: AVCaptureDevice.authorizationStatus(for: .audio))
+        case .inputMonitoring:
+            CGPreflightListenEventAccess() ? .granted : .notGranted
         }
     }
 

@@ -1,0 +1,67 @@
+import Foundation
+
+/// `recording.json`: what a recording folder holds and how its files line up.
+public struct RecordingManifest: Codable, Sendable, Equatable {
+    public static let currentVersion = 1
+    public static let fileName = "recording.json"
+
+    public var version = RecordingManifest.currentVersion
+    public var createdAt: Date
+    public var target: Target
+    /// Seconds of recording time, shared by every file below.
+    public var duration: Double
+    public var video: Video
+    public var audio: Audio?
+    public var keyframes: Keyframes?
+    public var cursor: String?
+    public var frames: FrameCounts
+    /// The pointer is left out of the picture; the studio draws it from `cursor.json`.
+    public var pointerInVideo: Bool
+    /// Why capture ended before the person stopped it, when it did; what was recorded is kept.
+    public var stoppedEarly: String?
+    /// Files that could not be made, each with the reason; they are left out above.
+    public var missing: [String]
+
+    public struct Target: Codable, Sendable, Equatable {
+        public var kind: RecordingTarget.Kind
+        public var name: String
+    }
+
+    public struct Video: Codable, Sendable, Equatable {
+        public var file: String
+        public var width: Int
+        public var height: Int
+        public var frameRate: Int
+        public var codec: String
+        public var fastStart: Bool
+    }
+
+    public struct Audio: Codable, Sendable, Equatable {
+        /// The recording's audio tracks mixed into one file.
+        public var file: String
+        public var tracks: [MediaTrack]
+    }
+
+    /// A grid of still frames in one image: tile `i` sits at row `i / columns`, column
+    /// `i % columns` and shows the picture at `times[i]`.
+    public struct Keyframes: Codable, Sendable, Equatable {
+        public var file: String
+        public var columns: Int
+        public var tileWidth: Int
+        public var tileHeight: Int
+        public var times: [Double]
+    }
+
+    public static func encoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    public static func decoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}
