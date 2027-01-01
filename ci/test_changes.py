@@ -14,6 +14,8 @@ class TouchedTest(unittest.TestCase):
             changes.touched(["docs/spec.md"]),
             {"ci": False, "docs": True, "mac": False, "worker": False},
         )
+        # LucidKit's tests decode the example in the annotations format document.
+        self.assertTrue(changes.touched(["docs/annotations.md"])["mac"])
 
     def test_each_area_reaches_its_own_job(self) -> None:
         self.assertTrue(changes.touched(["mac/Lucid/App.swift"])["mac"])

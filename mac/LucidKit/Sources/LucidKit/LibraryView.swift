@@ -34,7 +34,7 @@ public struct LibraryView: View {
                     List(entries) { entry in
                         switch entry {
                         case .screenshot(let item):
-                            LibraryRow(item: item) { action in perform(action, on: item) }
+                            LibraryRow(item: item, marksRevision: library.marksRevision(for: item)) { action in perform(action, on: item) }
                                 .contextMenu {
                                     ForEach(LibraryAction.allCases) { action in
                                         Button(action.title) { perform(action, on: item) }
@@ -123,11 +123,12 @@ enum LibraryAction: String, CaseIterable, Identifiable {
 
 struct LibraryRow: View {
     let item: LibraryItem
+    var marksRevision = 0
     let perform: (LibraryAction) -> Void
 
     var body: some View {
         HStack(spacing: 12) {
-            Thumbnail(url: item.url)
+            Thumbnail(url: item.url, marksRevision: marksRevision)
                 .frame(width: 96, height: 60)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name).lineLimit(1)
@@ -157,6 +158,7 @@ struct LibraryRow: View {
 /// A small preview, decoded off the main thread at thumbnail size.
 struct Thumbnail: View {
     let url: URL
+    var marksRevision = 0
     @State private var image: NSImage?
 
     var body: some View {
@@ -166,16 +168,32 @@ struct Thumbnail: View {
                 Image(nsImage: image).resizable().scaledToFit()
             }
         }
-        .task(id: url) {
+        // Saved marks change the picture, so new marks make a new thumbnail.
+        .task(id: [url.absoluteString, String(marksRevision)]) {
             image = await Self.load(url)
         }
     }
 
-    nonisolated static func load(_ url: URL) async -> NSImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    /// The thumbnail, made from the screenshot with its marks burned in. None is shown when its marks cannot be
+    /// read, since the masks it should carry are unknown.
+    nonisolated static func load(_ url: URL, maxPixelSize: Int = 240) async -> NSImage? {
+        let marked: Bool
+        do {
+            marked = try StillAnnotations.read(for: url).map { !$0.marks.isEmpty } ?? false
+        } catch {
+            return nil
+        }
+        let data: CFData?
+        if marked {
+            guard let (redacted, scale) = try? StillMarkRenderer.redacted(at: url) else { return nil }
+            data = StillRenderer.pngData(redacted, scale: scale) as CFData?
+        } else {
+            data = nil
+        }
+        guard let source = data.map({ CGImageSourceCreateWithData($0, nil) }) ?? CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 240,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
             kCGImageSourceCreateThumbnailWithTransform: true,
         ]
         guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
