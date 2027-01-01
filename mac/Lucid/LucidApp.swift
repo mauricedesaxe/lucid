@@ -44,6 +44,7 @@ struct LucidApp: App {
         let controller = ScreenshotController(recordings: recording)
         controller.start()
         recording.showLibrary = { controller.showLibrary() }
+        Task { await recording.recoverInterrupted() }
         _screenshots = State(initialValue: controller)
         _recording = State(initialValue: recording)
         #if DEBUG

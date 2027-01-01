@@ -1,7 +1,7 @@
 import CoreGraphics
 
 /// The pixel size Lucid records a source at: its full pixel size, scaled down to fit 4K.
-public struct CaptureSize: Equatable, Sendable {
+public struct CaptureSize: Codable, Equatable, Sendable {
     public var width: Int
     public var height: Int
 

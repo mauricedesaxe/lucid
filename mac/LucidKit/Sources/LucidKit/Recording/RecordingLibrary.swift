@@ -45,6 +45,19 @@ public struct RecordingLibrary: Sendable {
         }
         .sorted { $0.manifest.createdAt > $1.manifest.createdAt }
     }
+
+    /// Folders of recordings that were started but never saved, as when Lucid quit while
+    /// recording: they hold in-progress.json and no recording.json.
+    public func interruptedFolders() -> [URL] {
+        let folders = (try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        let manager = FileManager.default
+        return folders.filter {
+            manager.fileExists(atPath: $0.appending(path: RecordingSession.fileName).path)
+                && !manager.fileExists(atPath: $0.appending(path: RecordingManifest.fileName).path)
+        }
+        .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
 }
 
 public struct LibraryRecording: Identifiable, Sendable, Equatable {

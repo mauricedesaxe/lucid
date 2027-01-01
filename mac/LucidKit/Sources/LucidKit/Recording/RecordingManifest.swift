@@ -18,7 +18,8 @@ public struct RecordingManifest: Codable, Sendable, Equatable {
     /// The camera recorded beside the screen, on the same recording time. A camera-only
     /// recording has none: its camera is `video`, and `target.kind` is camera.
     public var camera: Camera?
-    public var frames: FrameCounts
+    /// Frames captured, written and dropped; absent when Lucid quit before counting them.
+    public var frames: FrameCounts?
     /// The pointer is left out of the picture; the studio draws it from `cursor.json`.
     public var pointerInVideo: Bool
     /// Why capture ended before the person stopped it, when it did; what was recorded is kept.
@@ -50,7 +51,8 @@ public struct RecordingManifest: Codable, Sendable, Equatable {
         public var frameRate: Int
         public var codec: String
         public var fastStart: Bool
-        public var frames: FrameCounts
+        /// Absent when Lucid quit before counting them.
+        public var frames: FrameCounts?
     }
 
     public struct Audio: Codable, Sendable, Equatable {
