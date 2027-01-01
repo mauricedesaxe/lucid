@@ -46,5 +46,15 @@ struct LucidApp: App {
         recording.showLibrary = { controller.showLibrary() }
         _screenshots = State(initialValue: controller)
         _recording = State(initialValue: recording)
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if let folder = environment[LiveMicrophoneTake.environmentKey] {
+            Task { @MainActor in
+                await LiveMicrophoneTake.run(
+                    into: URL(filePath: folder), playTone: environment[LiveMicrophoneTake.toneKey] != "0")
+                NSApp.terminate(nil)
+            }
+        }
+        #endif
     }
 }
