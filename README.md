@@ -15,7 +15,7 @@ The [eleven settled decisions](docs/spec.md#3-the-eleven-settled-decisions) reco
 
 ## Layout
 
-`mac/` is planned; the other paths exist.
+Every path below exists.
 
 | Path | What it holds |
 | --- | --- |
@@ -26,7 +26,16 @@ The [eleven settled decisions](docs/spec.md#3-the-eleven-settled-decisions) reco
 
 ## Building
 
-Each part has its own build and test instructions here, and CI runs them on every pull request from this repository's own branches that touches it. The Mac app's instructions come once `mac/` exists.
+Each part has its own build and test instructions here, and CI runs them on every pull request from this repository's own branches that touches it.
+
+The Mac app needs macOS 15 or later and Xcode 16 or later. From the repository root:
+
+```sh
+swift test --package-path mac/LucidKit
+xcodebuild -project mac/Lucid.xcodeproj -scheme Lucid -configuration Release -derivedDataPath mac/build build
+```
+
+The app lands in `mac/build/Build/Products/Release/Lucid.app`, ad-hoc signed. CI attaches it zipped as the `Lucid-app` artifact.
 
 The Worker needs Node.js 22 or later:
 
