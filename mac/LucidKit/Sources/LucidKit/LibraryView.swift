@@ -52,7 +52,6 @@ public struct LibraryView: View {
             }
         }
         .frame(minWidth: 560, minHeight: 320)
-        .onAppear { library.reload() }
         .task(id: [screenshots.libraryOpenings, recordings?.libraryVersion ?? 0]) { savedRecordings = recordings?.library.recordings() ?? [] }
         .alert("Lucid", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") { failure = nil }
