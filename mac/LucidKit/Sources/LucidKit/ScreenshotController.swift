@@ -2,7 +2,7 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Runs a screenshot from the menu or the global shortcut: picker, capture, save, library.
+/// Runs a screenshot from the menu or the global shortcut: picker, capture, save, still editor.
 @MainActor
 @Observable
 public final class ScreenshotController {
@@ -22,6 +22,8 @@ public final class ScreenshotController {
     @ObservationIgnored private var libraryWindow: NSWindow?
     /// Recordings listed in the same library window, beside the screenshots.
     @ObservationIgnored public let recordings: RecordingController?
+    @ObservationIgnored private var editorWindow: NSWindow?
+    @ObservationIgnored private let styleStore = StillStyleStore()
 
     public init(
         library: CaptureLibrary = CaptureLibrary(), store: ShortcutStore = ShortcutStore(),
@@ -55,8 +57,8 @@ public final class ScreenshotController {
         try? await Task.sleep(for: .milliseconds(120))
         do {
             let shot = try await capturer.capture(target)
-            try library.save(shot.image, scale: shot.scale)
-            showLibrary()
+            let item = try library.save(shot.image, scale: shot.scale)
+            openEditor(for: item)
         } catch let error as CaptureError {
             report(error)
         } catch {
@@ -72,6 +74,30 @@ public final class ScreenshotController {
         libraryWindow = window
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Opens `item` in the still editor, styled with the last style used, replacing any screenshot open there.
+    public func openEditor(for item: LibraryItem) {
+        let model = StillEditorModel(item: item, library: library, store: styleStore, wallpaper: StillEditorModel.currentWallpaper())
+        let window = editorWindow ?? makeEditorWindow()
+        editorWindow = window
+        window.title = item.name
+        window.contentView = NSHostingView(rootView: StillEditorView(model: model))
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeEditorWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 1100, height: 680),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false
+        )
+        window.identifier = NSUserInterfaceItemIdentifier(SceneID.editor)
+        window.isReleasedWhenClosed = false
+        window.setFrameAutosaveName("LucidEditor")
+        if !window.setFrameUsingName("LucidEditor") { window.center() }
+        return window
     }
 
     private func makeLibraryWindow() -> NSWindow {

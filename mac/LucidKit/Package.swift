@@ -13,6 +13,6 @@ let package = Package(
     ],
     targets: [
         .target(name: "LucidKit", dependencies: [.product(name: "libwebp", package: "libwebp-Xcode")]),
-        .testTarget(name: "LucidKitTests", dependencies: ["LucidKit"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "LucidKitTests", dependencies: ["LucidKit"], resources: [.copy("Fixtures"), .copy("Goldens")]),
     ]
 )

@@ -53,8 +53,17 @@ public final class CaptureLibrary {
     /// open at their true point size. Returns the new item.
     @discardableResult
     public func save(_ image: CGImage, scale: CGFloat, at date: Date = .now) throws -> LibraryItem {
+        try write(image, scale: scale, to: nextFileURL(for: date), created: date)
+    }
+
+    /// Saves a styled copy beside `original` as "<name> styled.png", leaving the original untouched.
+    @discardableResult
+    public func saveStyled(_ still: StyledStill, from original: LibraryItem, at date: Date = .now) throws -> LibraryItem {
+        try write(still.image, scale: still.scale, to: nextFileURL(base: original.name + " styled"), created: date)
+    }
+
+    private func write(_ image: CGImage, scale: CGFloat, to url: URL, created date: Date) throws -> LibraryItem {
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = nextFileURL(for: date)
         let staging = folder.appending(path: ".\(UUID().uuidString).png")
         guard let destination = CGImageDestinationCreateWithURL(staging as CFURL, UTType.png.identifier as CFString, 1, nil) else {
             throw LibraryError.cannotWrite(url)
@@ -74,7 +83,11 @@ public final class CaptureLibrary {
 
     /// "Lucid 2027-01-01 at 17.05.03.png", with " 2", " 3"… when a shot in the same second exists.
     public func nextFileURL(for date: Date) -> URL {
-        let base = "Lucid " + Self.nameFormat.format(date)
+        nextFileURL(base: "Lucid " + Self.nameFormat.format(date))
+    }
+
+    /// "<base>.png", or "<base> 2.png", "<base> 3.png"… when that name is taken.
+    func nextFileURL(base: String) -> URL {
         var url = folder.appending(path: base + ".png")
         var counter = 2
         while fileManager.fileExists(atPath: url.path) {
@@ -96,10 +109,15 @@ public final class CaptureLibrary {
     /// Puts the image on the pasteboard, as PNG data and as the file, so it pastes into editors and Finder.
     public func copy(_ item: LibraryItem, to pasteboard: NSPasteboard = .general) throws {
         let data = try Data(contentsOf: item.url)
+        copy(png: data, file: item.url, to: pasteboard)
+    }
+
+    /// Puts PNG bytes on the pasteboard, with the file they were saved to when there is one.
+    public func copy(png data: Data, file: URL? = nil, to pasteboard: NSPasteboard = .general) {
         pasteboard.clearContents()
         let entry = NSPasteboardItem()
         entry.setData(data, forType: .png)
-        entry.setString(item.url.absoluteString, forType: .fileURL)
+        if let file { entry.setString(file.absoluteString, forType: .fileURL) }
         pasteboard.writeObjects([entry])
     }
 

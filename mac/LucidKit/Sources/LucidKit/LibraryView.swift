@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The library window: every saved screenshot and recording, newest first. Screenshots have copy,
-/// reveal and delete; recordings have play and reveal.
+/// The library window: every saved screenshot and recording, newest first. Screenshots have style,
+/// copy, reveal and delete; recordings have play and reveal.
 public struct LibraryView: View {
     let screenshots: ScreenshotController
     let recordings: RecordingController?
@@ -64,6 +64,7 @@ public struct LibraryView: View {
     private func perform(_ action: LibraryAction, on item: LibraryItem) {
         do {
             switch action {
+            case .style: screenshots.openEditor(for: item)
             case .copy: try library.copy(item)
             case .reveal: library.revealInFinder(item)
             case .delete: try library.delete(item)
@@ -95,6 +96,7 @@ enum LibraryEntry: Identifiable {
 }
 
 enum LibraryAction: String, CaseIterable, Identifiable {
+    case style
     case copy
     case reveal
     case delete
@@ -103,6 +105,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .style: "Style…"
         case .copy: "Copy"
         case .reveal: "Show in Finder"
         case .delete: "Move to Trash"
@@ -111,6 +114,7 @@ enum LibraryAction: String, CaseIterable, Identifiable {
 
     var systemImage: String {
         switch self {
+        case .style: "wand.and.stars"
         case .copy: "doc.on.doc"
         case .reveal: "folder"
         case .delete: "trash"

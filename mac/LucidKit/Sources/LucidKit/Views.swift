@@ -7,6 +7,7 @@ public enum SceneID {
     public static let library = "library"
     public static let newRecording = "new-recording"
     public static let recordingControls = "recording-controls"
+    public static let editor = "editor"
 }
 
 extension PermissionsModel {
