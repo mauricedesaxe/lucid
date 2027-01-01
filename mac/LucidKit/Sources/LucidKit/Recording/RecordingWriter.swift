@@ -1,0 +1,248 @@
+import AVFoundation
+import CoreMedia
+import CoreVideo
+
+/// What one recording captured and wrote.
+public struct FrameCounts: Codable, Sendable, Equatable {
+    /// Screen frames captured between the start and the stop, pauses left out.
+    public var captured = 0
+    /// Captured frames written to the file.
+    public var written = 0
+    /// Captured frames the encoder was not ready for.
+    public var dropped = 0
+}
+
+/// The media tracks ScreenCaptureKit delivers.
+public enum MediaTrack: String, Codable, Sendable, CaseIterable {
+    case screen
+    case systemAudio
+    case microphone
+}
+
+/// Writes screen frames and audio to a fast-start MP4 on one timeline.
+///
+/// Confined to the serial queue that feeds it: every call after `init` comes from that queue.
+public final class RecordingWriter: @unchecked Sendable {
+    public struct Options: Sendable, Equatable {
+        public var size: CaptureSize
+        public var frameRate: Int
+        public var systemAudio: Bool
+        public var microphone: Bool
+
+        public init(size: CaptureSize, frameRate: Int, systemAudio: Bool, microphone: Bool) {
+            self.size = size
+            self.frameRate = frameRate
+            self.systemAudio = systemAudio
+            self.microphone = microphone
+        }
+    }
+
+    /// What `finish` hands back for packaging.
+    public struct Result: Sendable {
+        public var duration: CMTime
+        public var counts: FrameCounts
+        public var timeline: RecordingTimeline
+        public var audioTracks: [MediaTrack]
+        public var sources: [(host: CMTime, rect: CGRect)]
+    }
+
+    public enum Failure: Error, Equatable, LocalizedError {
+        case notStarted
+        case writer(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .notStarted: "The recording never started."
+            case .writer(let reason): "Lucid could not write the video: \(reason)"
+            }
+        }
+    }
+
+    public let url: URL
+    public let options: Options
+    private let writer: AVAssetWriter
+    private let video: AVAssetWriterInput
+    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    private let audio: [MediaTrack: AVAssetWriterInput]
+
+    public private(set) var timeline: RecordingTimeline?
+    public private(set) var counts = FrameCounts()
+    private var lastFrame: CVPixelBuffer?
+    private var lastVideoTime = CMTime.negativeInfinity
+    /// Where each audio track's next sample goes, counted in samples from recording time zero.
+    /// The AAC encoder packs what it is given end to end, so the writer fills every gap with
+    /// silence and trims every overlap to keep sound where the clock says it belongs.
+    private var nextAudioSample: [MediaTrack: Int64] = [:]
+    private var audioWritten: Set<MediaTrack> = []
+    private var sources: [(host: CMTime, rect: CGRect)] = []
+
+    public init(url: URL, options: Options) throws {
+        self.url = url
+        self.options = options
+        writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        writer.shouldOptimizeForNetworkUse = true
+
+        let pixels = Double(options.size.width * options.size.height)
+        video = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: options.size.width,
+            AVVideoHeightKey: options.size.height,
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+            ],
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: Int(pixels * Double(options.frameRate) * 0.08),
+                AVVideoExpectedSourceFrameRateKey: options.frameRate,
+                AVVideoMaxKeyFrameIntervalKey: options.frameRate * 2,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+            ],
+        ])
+        video.expectsMediaDataInRealTime = true
+        adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: nil)
+        writer.add(video)
+
+        var audio: [MediaTrack: AVAssetWriterInput] = [:]
+        for (track, on, channels) in [(MediaTrack.systemAudio, options.systemAudio, 2), (.microphone, options.microphone, 1)]
+        where on {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: channels,
+                AVEncoderBitRateKey: channels == 2 ? 192_000 : 96_000,
+            ])
+            input.expectsMediaDataInRealTime = true
+            writer.add(input)
+            audio[track] = input
+        }
+        self.audio = audio
+    }
+
+    /// Starts recording time at a host time. The latest frame seen so far opens the video, so a
+    /// still screen is not black until it next changes.
+    public func begin(at host: CMTime) throws {
+        guard writer.startWriting() else { throw Failure.writer(writer.error?.localizedDescription ?? "cannot start") }
+        writer.startSession(atSourceTime: .zero)
+        timeline = RecordingTimeline(start: host)
+        if let lastFrame { write(lastFrame, at: .zero, captured: false) }
+    }
+
+    public func pause(at host: CMTime) {
+        timeline?.pause(at: host)
+    }
+
+    public func resume(at host: CMTime) {
+        timeline?.resume(at: host)
+    }
+
+    /// Where the recorded picture sits on screen, in global points; kept when it changes.
+    public func noteSource(_ rect: CGRect, at host: CMTime) {
+        if sources.last?.rect != rect { sources.append((host, rect)) }
+    }
+
+    public func appendFrame(_ frame: CVPixelBuffer, at host: CMTime) {
+        lastFrame = frame
+        guard let time = timeline?.recordingTime(at: host) else { return }
+        counts.captured += 1
+        guard time > lastVideoTime else { return }
+        write(frame, at: time, captured: true)
+    }
+
+    public func appendAudio(_ sample: CMSampleBuffer, to track: MediaTrack) {
+        guard let input = audio[track], let timeline,
+            let format = sample.formatDescription, let rate = format.audioStreamBasicDescription?.mSampleRate,
+            let time = timeline.recordingTime(at: sample.presentationTimeStamp)
+        else { return }
+        let scale = CMTimeScale(rate)
+        let first = Int64((time.seconds * rate).rounded())
+        let next = nextAudioSample[track] ?? 0
+        var sample = sample
+        var start = first
+        if first < next {
+            // Overlaps what is already written, as a buffer straddling a pause does.
+            let overlap = Int(next - first)
+            guard overlap < sample.numSamples,
+                let rest = try? CMSampleBuffer(copying: sample, forRange: overlap..<sample.numSamples)
+            else { return }
+            sample = rest
+            start = next
+        }
+        var position = next
+        while position < start {
+            let frames = Int(min(start - position, 4_096))
+            guard let silence = Self.silence(like: format, frames: frames, at: CMTime(value: position, timescale: scale)),
+                input.isReadyForMoreMediaData, input.append(silence)
+            else { return }
+            position += Int64(frames)
+            nextAudioSample[track] = position
+        }
+        let shift = CMTime(value: start, timescale: scale) - sample.presentationTimeStamp
+        guard input.isReadyForMoreMediaData,
+            let timings = try? sample.sampleTimingInfos().map({ timing in
+                CMSampleTimingInfo(
+                    duration: timing.duration, presentationTimeStamp: timing.presentationTimeStamp + shift,
+                    decodeTimeStamp: .invalid)
+            }),
+            let retimed = try? CMSampleBuffer(copying: sample, withNewTiming: timings),
+            input.append(retimed)
+        else { return }
+        audioWritten.insert(track)
+        nextAudioSample[track] = start + Int64(sample.numSamples)
+    }
+
+    /// Silent linear PCM in the same format as the track's own buffers.
+    static func silence(like format: CMFormatDescription, frames: Int, at time: CMTime) -> CMSampleBuffer? {
+        guard let description = format.audioStreamBasicDescription else { return nil }
+        let planes = description.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+            ? Int(description.mChannelsPerFrame) : 1
+        let bytes = frames * Int(description.mBytesPerFrame) * planes
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil, customBlockSource: nil,
+            offsetToData: 0, dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr,
+            let block, CMBlockBufferFillDataBytes(with: 0, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes) == noErr
+        else { return nil }
+        var sample: CMSampleBuffer?
+        CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: frames,
+            presentationTimeStamp: time, packetDescriptions: nil, sampleBufferOut: &sample)
+        return sample
+    }
+
+    /// The writer's error once it failed, so the recorder can stop early.
+    public var failure: Failure? {
+        writer.status == .failed ? .writer(writer.error?.localizedDescription ?? "unknown") : nil
+    }
+
+    /// Ends recording time at a host time, holds the last frame until then and finishes the file.
+    public func finish(at host: CMTime, completion: @escaping @Sendable (Swift.Result<Result, Failure>) -> Void) {
+        guard let timeline else { return completion(.failure(.notStarted)) }
+        if let failure { return completion(.failure(failure)) }
+        let end = timeline.elapsed(at: host)
+        if let lastFrame, end > lastVideoTime { write(lastFrame, at: end, captured: false) }
+        video.markAsFinished()
+        audio.values.forEach { $0.markAsFinished() }
+        writer.endSession(atSourceTime: end)
+        let result = Result(
+            duration: end, counts: counts, timeline: timeline,
+            audioTracks: MediaTrack.allCases.filter(audioWritten.contains), sources: sources)
+        writer.finishWriting { [self] in
+            if writer.status == .completed {
+                completion(.success(result))
+            } else {
+                completion(.failure(.writer(writer.error?.localizedDescription ?? "did not finish")))
+            }
+        }
+    }
+
+    private func write(_ frame: CVPixelBuffer, at time: CMTime, captured: Bool) {
+        guard video.isReadyForMoreMediaData else {
+            if captured { counts.dropped += 1 }
+            return
+        }
+        guard adaptor.append(frame, withPresentationTime: time) else { return }
+        lastVideoTime = time
+        if captured { counts.written += 1 }
+    }
+}

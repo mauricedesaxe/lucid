@@ -11,9 +11,9 @@ import Testing
             == ["New Screenshot", "New Recording", "Open Library", "Settings…", "Quit Lucid"])
     }
 
-    @Test func recordingStaysDisabledUntilItShips() {
+    @Test func everyItemIsEnabledNowThatScreenshotsAndRecordingShip() {
         let enabled = MenuCommand.allCases.filter { $0.isEnabled(in: .current) }
-        #expect(enabled == [.newScreenshot, .openLibrary, .settings, .quit])
+        #expect(enabled == [.newScreenshot, .newRecording, .openLibrary, .settings, .quit])
     }
 
     @Test func eachCaptureItemFollowsItsOwnFeature() {
@@ -33,6 +33,7 @@ import Testing
         (Permission.screenRecording, "Privacy_ScreenCapture"),
         (.camera, "Privacy_Camera"),
         (.microphone, "Privacy_Microphone"),
+        (.inputMonitoring, "Privacy_ListenEvent"),
     ])
     func settingsURLOpensThatPermissionsPane(permission: Permission, anchor: String) {
         #expect(permission.settingsURL.absoluteString
@@ -74,7 +75,9 @@ final class FakeReader: PermissionReading, @unchecked Sendable {
 @MainActor
 @Suite struct PermissionsModelTests {
     @Test func readsEveryPermissionOnCreation() {
-        let reader = FakeReader([.screenRecording: .notGranted, .camera: .granted, .microphone: .denied])
+        let reader = FakeReader([
+            .screenRecording: .notGranted, .camera: .granted, .microphone: .denied, .inputMonitoring: .notGranted,
+        ])
         let model = PermissionsModel(reader: reader) { _ in }
         #expect(model.state(of: .screenRecording) == .notGranted)
         #expect(model.state(of: .camera) == .granted)
@@ -83,7 +86,9 @@ final class FakeReader: PermissionReading, @unchecked Sendable {
     }
 
     @Test func refreshPicksUpAChangeMadeInSystemSettings() {
-        let reader = FakeReader([.screenRecording: .granted, .camera: .granted, .microphone: .notDetermined])
+        let reader = FakeReader([
+            .screenRecording: .granted, .camera: .granted, .microphone: .notDetermined, .inputMonitoring: .granted,
+        ])
         let model = PermissionsModel(reader: reader) { _ in }
         reader.set(.microphone, .granted)
         model.refresh()

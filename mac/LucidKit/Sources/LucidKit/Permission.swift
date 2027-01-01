@@ -5,6 +5,7 @@ public enum Permission: String, CaseIterable, Identifiable, Sendable {
     case screenRecording
     case camera
     case microphone
+    case inputMonitoring
 
     public var id: String { rawValue }
 
@@ -13,6 +14,7 @@ public enum Permission: String, CaseIterable, Identifiable, Sendable {
         case .screenRecording: "Screen Recording"
         case .camera: "Camera"
         case .microphone: "Microphone"
+        case .inputMonitoring: "Input Monitoring"
         }
     }
 
@@ -21,6 +23,7 @@ public enum Permission: String, CaseIterable, Identifiable, Sendable {
         case .screenRecording: "rectangle.dashed.badge.record"
         case .camera: "camera"
         case .microphone: "mic"
+        case .inputMonitoring: "keyboard"
         }
     }
 
@@ -33,6 +36,8 @@ public enum Permission: String, CaseIterable, Identifiable, Sendable {
             "Lucid uses it for talking-head videos, beside your screen or on their own."
         case .microphone:
             "Lucid uses it to record your voice with screen and camera videos."
+        case .inputMonitoring:
+            "Lucid uses it to notice when you type while recording, never which keys, so the studio can follow your typing."
         }
     }
 
@@ -42,6 +47,7 @@ public enum Permission: String, CaseIterable, Identifiable, Sendable {
         case .screenRecording: "Privacy_ScreenCapture"
         case .camera: "Privacy_Camera"
         case .microphone: "Privacy_Microphone"
+        case .inputMonitoring: "Privacy_ListenEvent"
         }
     }
 

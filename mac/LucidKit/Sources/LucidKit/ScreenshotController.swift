@@ -12,15 +12,23 @@ public final class ScreenshotController {
     public private(set) var shortcutConflict: Shortcut?
     /// The last capture failure, shown until the next attempt.
     public var lastError: CaptureError?
+    /// Goes up each time the library window is brought forward, so it rereads what it lists.
+    public private(set) var libraryOpenings = 0
 
     @ObservationIgnored private let store: ShortcutStore
     @ObservationIgnored private let picker = ScreenshotPicker()
     @ObservationIgnored private let capturer = ScreenshotCapturer()
     @ObservationIgnored private var hotKey: GlobalHotKey?
     @ObservationIgnored private var libraryWindow: NSWindow?
+    /// Recordings listed in the same library window, beside the screenshots.
+    @ObservationIgnored public let recordings: RecordingController?
 
-    public init(library: CaptureLibrary = CaptureLibrary(), store: ShortcutStore = ShortcutStore()) {
+    public init(
+        library: CaptureLibrary = CaptureLibrary(), store: ShortcutStore = ShortcutStore(),
+        recordings: RecordingController? = nil
+    ) {
         self.library = library
+        self.recordings = recordings
         self.store = store
         shortcut = store.shortcut
     }
@@ -59,6 +67,7 @@ public final class ScreenshotController {
     /// Brings the library window forward, creating it the first time.
     public func showLibrary() {
         library.reload()
+        libraryOpenings += 1
         let window = libraryWindow ?? makeLibraryWindow()
         libraryWindow = window
         NSApp.activate()
@@ -74,7 +83,7 @@ public final class ScreenshotController {
         window.title = "Lucid Library"
         window.identifier = NSUserInterfaceItemIdentifier(SceneID.library)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: LibraryView(screenshots: self))
+        window.contentView = NSHostingView(rootView: LibraryView(screenshots: self, recordings: recordings))
         window.setFrameAutosaveName("LucidLibrary")
         if !window.setFrameUsingName("LucidLibrary") { window.center() }
         return window
