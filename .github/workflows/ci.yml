@@ -89,3 +89,24 @@ jobs:
         run: |
           sw_vers
           xcrun swift --version
+
+  worker:
+    needs: changes
+    if: github.actor == 'mauricedesaxe' && github.triggering_actor == 'mauricedesaxe' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && needs.changes.outputs.worker == 'true'
+    runs-on: [self-hosted, linux, lucid-linux]
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
