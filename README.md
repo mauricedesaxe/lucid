@@ -26,7 +26,7 @@ Planned:
 
 ## Building
 
-There is no code to build yet. Once `mac/` and `worker/` exist, each gets its own build and test instructions here, and CI runs them on every pull request that touches it.
+There is no code to build yet. Once `mac/` and `worker/` exist, each gets its own build and test instructions here, and CI runs them on every pull request from this repository's own branches that touches it.
 
 ## Contributing and security
 
