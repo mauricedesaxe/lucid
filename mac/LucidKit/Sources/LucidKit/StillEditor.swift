@@ -338,17 +338,7 @@ public final class StillEditorModel {
     }
 
     func makeMark(from start: NormalizedPoint, to end: NormalizedPoint, ink: [NormalizedPoint]) -> StillMark? {
-        let box = NormalizedRect(corner: start, end)
-        switch tool {
-        case .arrow: return StillMark(shape: .arrow(tail: start, head: end), color: color)
-        case .ink: return InkStroke(ink).map { StillMark(shape: .ink($0), color: color) }
-        case .box: return StillMark(shape: .box(box), color: color)
-        case .circle: return StillMark(shape: .circle(box), color: color)
-        case .highlight: return StillMark(shape: .highlight(box), color: color)
-        case .solidMask: return StillMark(shape: .mask(box, .solid), color: RGBA(red: 0.11, green: 0.11, blue: 0.12))
-        case .pixelateMask: return StillMark(shape: .mask(box, .pixelate), color: RGBA(red: 0.11, green: 0.11, blue: 0.12))
-        case .select, .step, .text: return nil
-        }
+        tool.mark(from: start, to: end, ink: ink, color: color)
     }
 
     /// A drag shorter than a few pixels draws nothing, so a stray click leaves no mark.

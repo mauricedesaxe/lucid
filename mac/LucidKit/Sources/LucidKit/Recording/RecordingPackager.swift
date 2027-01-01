@@ -144,8 +144,11 @@ public enum RecordingPackager {
         var audioTracks = input.audioTracks ?? []
         if input.audioTracks == nil { audioTracks = await audioTracksIn(asset, options: input.options) }
         let audio = await attempt(audioFile) { try await exportAudio(from: asset, to: input.folder.appending(path: audioFile)) } ?? false
+        // Keyframes are meant for sharing, so they are made only once the recording's masks are known.
         let keyframes = await attempt(keyframesFile) {
-            try await writeKeyframes(from: asset, duration: duration, to: input.folder.appending(path: keyframesFile))
+            try await writeKeyframes(
+                from: asset, duration: duration, annotations: try RecordingExporter.marks(in: input.folder),
+                to: input.folder.appending(path: keyframesFile))
         } ?? nil
         var cursorSaved = false
         if let cursor = input.cursor {
@@ -247,9 +250,32 @@ public enum RecordingPackager {
         return true
     }
 
+    /// Makes keyframes.webp again from the marks saved now, as after a mask is added or removed,
+    /// and records the result in recording.json. When they cannot be made, the old sheet is
+    /// removed rather than kept without the new mask, and recording.json names it missing.
+    @discardableResult
+    public static func rewriteKeyframes(in folder: URL) async throws -> RecordingManifest {
+        let manifestURL = folder.appending(path: RecordingManifest.fileName)
+        var manifest = try RecordingManifest.decoder().decode(RecordingManifest.self, from: Data(contentsOf: manifestURL))
+        let url = folder.appending(path: keyframesFile)
+        manifest.missing.removeAll { $0.hasPrefix("\(keyframesFile): ") }
+        do {
+            manifest.keyframes = try await writeKeyframes(
+                from: AVURLAsset(url: folder.appending(path: manifest.video.file)), duration: manifest.duration,
+                annotations: try RecordingExporter.marks(in: folder), to: url)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            manifest.keyframes = nil
+            manifest.missing.append("\(keyframesFile): \(RecordingController.message(for: error))")
+        }
+        try RecordingManifest.encoder().encode(manifest).write(to: manifestURL, options: .atomic)
+        return manifest
+    }
+
     /// Up to 100 stills spread evenly through the recording, at most one every 2 seconds, in
-    /// one grid of tiles that fit 320 by 320 pixels.
-    static func writeKeyframes(from asset: AVURLAsset, duration: Double, to url: URL) async throws
+    /// one grid of tiles that fit 320 by 320 pixels. Each still has the marks shown at its time
+    /// burned in, masks first, as export.mp4 has them.
+    static func writeKeyframes(from asset: AVURLAsset, duration: Double, annotations: RecordingAnnotations?, to url: URL) async throws
         -> RecordingManifest.Keyframes?
     {
         guard duration > 0 else { return nil }
@@ -262,9 +288,13 @@ public enum RecordingPackager {
         generator.requestedTimeToleranceBefore = tolerance
         generator.requestedTimeToleranceAfter = tolerance
 
+        let frameLength = await frameDuration(of: asset)
         var images: [CGImage] = []
         for time in times {
-            images.append(try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image)
+            let (image, actual) = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600))
+            let marks = annotations?.marks(atStill: time, frameAt: actual.seconds, frameLength: frameLength) ?? []
+            guard let redacted = StillMarkRenderer.burn(marks, into: image) else { throw WebP.Failure.cannotDraw }
+            images.append(redacted.image)
         }
         guard let first = images.first else { return nil }
         let columns = min(10, images.count)
@@ -284,7 +314,15 @@ public enum RecordingPackager {
             context.draw(image, in: CGRect(x: column * tile.width, y: y, width: tile.width, height: tile.height))
         }
         guard let sheet = context.makeImage() else { throw WebP.Failure.cannotDraw }
-        try WebP.encode(sheet).write(to: url)
+        try WebP.encode(sheet).write(to: url, options: .atomic)
         return .init(file: keyframesFile, columns: columns, tileWidth: tile.width, tileHeight: tile.height, times: times)
+    }
+
+    /// How long one frame lasts at the video's nominal rate; a thirtieth of a second when unknown.
+    static func frameDuration(of asset: AVURLAsset) async -> Double {
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+            let rate = try? await track.load(.nominalFrameRate), rate > 0
+        else { return 1.0 / 30 }
+        return 1 / Double(rate)
     }
 }

@@ -2,7 +2,7 @@
 
 This is the source of truth for what we are building. It records the product idea, the eleven decisions settled so far, the architecture and the roadmap. When code and this document disagree, change one of them on purpose, in a commit that says which.
 
-Status: building. The Mac app (menu bar app, permission onboarding, region, window and display screenshots, screen recording, and camera recording alone or beside the screen, saved to a local library) lives in `mac/`, and the `mac` job in `ci.yml` builds and tests it.
+Status: building. The Mac app (menu bar app, permission onboarding, region, window and display screenshots, screen recording, camera recording alone or beside the screen, live ink while recording, and redacted MP4 export, saved to a local library) lives in `mac/`, and the `mac` job in `ci.yml` builds and tests it.
 
 Name: Lucid. The product owner chose it; it is decided. Lucid is the product name throughout, and the repository is named lucid.
 
@@ -85,7 +85,7 @@ Six come from the product owner's first round of answers to the design council, 
 - Screen, camera, audio, pointer and ink share one clock, for cuts, zoom, cursor smoothing and live drawing. Marks transform with the picture through crop, zoom and trim, pinned to a revision, source rectangle and time range. Typed keys are excluded.
 - Xnapper-style stills: balanced composition, backgrounds, masks.
 - Redaction happens on the Mac before any PNG, MP4, audio, keyframe, thumbnail or text is generated.
-- Outputs: fast-start MP4 or PNG, audio.m4a, keyframes.webp, annotations.json, and for a recording cursor.json (pointer positions, clicks and typing bursts on the recording clock), camera.mp4 when the camera records beside the screen, and recording.json (what the folder holds). A camera-only recording keeps the camera with the microphone in the MP4 and has no cursor.json. Saving is private; sharing publishes one reviewed rendition.
+- Outputs: fast-start MP4 or PNG, audio.m4a, keyframes.webp, annotations.json (timed marks and redactions for a recording, see `docs/annotations.md`), export.mp4 (the recording with redactions and marks burned into every frame), and for a recording cursor.json (pointer positions, clicks and typing bursts on the recording clock), camera.mp4 when the camera records beside the screen, and recording.json (what the folder holds). A camera-only recording keeps the camera with the microphone in the MP4 and has no cursor.json. Saving is private; sharing publishes one reviewed rendition.
 - Direct resumable multipart uploads go to the owner's private R2 bucket.
 - One TypeScript Worker checks the grant and revision on every guest and agent read and serves the player. Thin D1 tracks object revisions, revocable share grants, job state and team ACLs; it is not a second library.
 - Guests see only the approved rendition, playable before AI processing finishes. They never see private notes, original tracks or Minerva tokens.
