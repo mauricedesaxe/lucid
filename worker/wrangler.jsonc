@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lucid",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // No production route yet: each pull request gets a preview URL only.
+  "workers_dev": false,
+  "preview_urls": true,
+  "rules": [{ "type": "Data", "globs": ["**/*.mp4"], "fallthrough": false }],
+  "observability": { "enabled": true }
+}
