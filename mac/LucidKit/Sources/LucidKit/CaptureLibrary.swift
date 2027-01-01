@@ -1,0 +1,140 @@
+import AppKit
+import Foundation
+import ImageIO
+import Observation
+import UniformTypeIdentifiers
+
+/// One saved screenshot.
+public struct LibraryItem: Identifiable, Equatable, Sendable {
+    public var url: URL
+    public var created: Date
+    public var pixelSize: PixelSize?
+
+    public var id: URL { url }
+    public var name: String { url.deletingPathExtension().lastPathComponent }
+}
+
+/// The local folder Lucid saves screenshots to, and what it holds.
+///
+/// Everything stays on this Mac: the library reads and writes only its folder.
+@MainActor
+@Observable
+public final class CaptureLibrary {
+    public let folder: URL
+    public private(set) var items: [LibraryItem] = []
+
+    private let fileManager: FileManager
+
+    /// ~/Pictures/Lucid.
+    public static var defaultFolder: URL {
+        URL.picturesDirectory.appending(path: "Lucid", directoryHint: .isDirectory)
+    }
+
+    public init(folder: URL = CaptureLibrary.defaultFolder, fileManager: FileManager = .default) {
+        self.folder = folder
+        self.fileManager = fileManager
+        reload()
+    }
+
+    /// Reads the folder again, newest first.
+    public func reload() {
+        let keys: [URLResourceKey] = [.creationDateKey, .isRegularFileKey]
+        let urls = (try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+        items = urls
+            .filter { $0.pathExtension.lowercased() == "png" }
+            .map { url in
+                let values = try? url.resourceValues(forKeys: Set(keys))
+                return LibraryItem(url: url, created: values?.creationDate ?? .distantPast, pixelSize: Self.pixelSize(of: url))
+            }
+            .sorted { ($0.created, $0.name) > ($1.created, $1.name) }
+    }
+
+    /// Saves `image` as a PNG at its full pixel size, recording `scale` as its resolution so Retina shots
+    /// open at their true point size. Returns the new item.
+    @discardableResult
+    public func save(_ image: CGImage, scale: CGFloat, at date: Date = .now) throws -> LibraryItem {
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = nextFileURL(for: date)
+        let staging = folder.appending(path: ".\(UUID().uuidString).png")
+        guard let destination = CGImageDestinationCreateWithURL(staging as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            throw LibraryError.cannotWrite(url)
+        }
+        let dpi = 72 * scale
+        let properties: [CFString: Any] = [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi]
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else {
+            try? fileManager.removeItem(at: staging)
+            throw LibraryError.cannotWrite(url)
+        }
+        try fileManager.moveItem(at: staging, to: url)
+        reload()
+        // Listed URLs may resolve symlinks in the folder path, such as /var to /private/var.
+        return items.first { $0.url.lastPathComponent == url.lastPathComponent } ?? LibraryItem(url: url, created: date, pixelSize: PixelSize(width: image.width, height: image.height))
+    }
+
+    /// "Lucid 2027-01-01 at 17.05.03.png", with " 2", " 3"… when a shot in the same second exists.
+    public func nextFileURL(for date: Date) -> URL {
+        let base = "Lucid " + Self.nameFormat.format(date)
+        var url = folder.appending(path: base + ".png")
+        var counter = 2
+        while fileManager.fileExists(atPath: url.path) {
+            url = folder.appending(path: "\(base) \(counter).png")
+            counter += 1
+        }
+        return url
+    }
+
+    /// Moves the file to the Trash, so a mistaken delete can be undone in Finder. Returns where it went.
+    @discardableResult
+    public func delete(_ item: LibraryItem) throws -> URL? {
+        var trashed: NSURL?
+        try fileManager.trashItem(at: item.url, resultingItemURL: &trashed)
+        reload()
+        return trashed as URL?
+    }
+
+    /// Puts the image on the pasteboard, as PNG data and as the file, so it pastes into editors and Finder.
+    public func copy(_ item: LibraryItem, to pasteboard: NSPasteboard = .general) throws {
+        let data = try Data(contentsOf: item.url)
+        pasteboard.clearContents()
+        let entry = NSPasteboardItem()
+        entry.setData(data, forType: .png)
+        entry.setString(item.url.absoluteString, forType: .fileURL)
+        pasteboard.writeObjects([entry])
+    }
+
+    public func revealInFinder(_ item: LibraryItem) {
+        NSWorkspace.shared.activateFileViewerSelecting([item.url])
+    }
+
+    public func revealFolder() {
+        try? fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(folder)
+    }
+
+    static func pixelSize(of url: URL) -> PixelSize? {
+        guard
+            let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? Int,
+            let height = properties[kCGImagePropertyPixelHeight] as? Int
+        else { return nil }
+        return PixelSize(width: width, height: height)
+    }
+
+    static let nameFormat = Date.VerbatimFormatStyle(
+        format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) at \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)",
+        timeZone: .current,
+        calendar: Calendar(identifier: .gregorian)
+    )
+}
+
+public enum LibraryError: LocalizedError, Equatable {
+    case cannotWrite(URL)
+
+    public var errorDescription: String? {
+        switch self {
+        case .cannotWrite(let url): "Lucid could not save \(url.lastPathComponent)."
+        }
+    }
+}

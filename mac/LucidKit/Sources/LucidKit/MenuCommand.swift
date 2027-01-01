@@ -55,6 +55,6 @@ public struct CaptureFeatures: Equatable, Sendable {
         self.recording = recording
     }
 
-    /// Screenshots and recording land in later changes.
-    public static let current = CaptureFeatures(screenshots: false, recording: false)
+    /// Recording lands in a later change.
+    public static let current = CaptureFeatures(screenshots: true, recording: false)
 }
