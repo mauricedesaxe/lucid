@@ -11,9 +11,9 @@ import Testing
             == ["New Screenshot", "New Recording", "Open Library", "Settings…", "Quit Lucid"])
     }
 
-    @Test func captureItemsStayDisabledUntilTheirFeaturesShip() {
+    @Test func recordingStaysDisabledUntilItShips() {
         let enabled = MenuCommand.allCases.filter { $0.isEnabled(in: .current) }
-        #expect(enabled == [.openLibrary, .settings, .quit])
+        #expect(enabled == [.newScreenshot, .openLibrary, .settings, .quit])
     }
 
     @Test func eachCaptureItemFollowsItsOwnFeature() {

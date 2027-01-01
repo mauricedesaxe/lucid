@@ -1,0 +1,125 @@
+import AppKit
+import Observation
+import SwiftUI
+
+/// Runs a screenshot from the menu or the global shortcut: picker, capture, save, library.
+@MainActor
+@Observable
+public final class ScreenshotController {
+    public let library: CaptureLibrary
+    public private(set) var shortcut: Shortcut
+    /// Set when macOS refused the shortcut, such as when another app holds it.
+    public private(set) var shortcutConflict: Shortcut?
+    /// The last capture failure, shown until the next attempt.
+    public var lastError: CaptureError?
+
+    @ObservationIgnored private let store: ShortcutStore
+    @ObservationIgnored private let picker = ScreenshotPicker()
+    @ObservationIgnored private let capturer = ScreenshotCapturer()
+    @ObservationIgnored private var hotKey: GlobalHotKey?
+    @ObservationIgnored private var libraryWindow: NSWindow?
+
+    public init(library: CaptureLibrary = CaptureLibrary(), store: ShortcutStore = ShortcutStore()) {
+        self.library = library
+        self.store = store
+        shortcut = store.shortcut
+    }
+
+    /// Registers the saved shortcut. Call once at launch.
+    public func start() {
+        guard hotKey == nil else { return }
+        hotKey = GlobalHotKey { [weak self] in self?.takeScreenshot() }
+        apply(shortcut)
+    }
+
+    /// Opens the picker, unless it is already open.
+    public func takeScreenshot(mode: CaptureMode = .region) {
+        guard !picker.isOpen else { return }
+        lastError = nil
+        picker.open(mode: mode) { [weak self] target in
+            guard let self, let target else { return }
+            Task { await self.capture(target) }
+        }
+    }
+
+    func capture(_ target: CaptureTarget) async {
+        // Let the window server drop the overlays before the capture reads the screen.
+        try? await Task.sleep(for: .milliseconds(120))
+        do {
+            let shot = try await capturer.capture(target)
+            try library.save(shot.image, scale: shot.scale)
+            showLibrary()
+        } catch let error as CaptureError {
+            report(error)
+        } catch {
+            report(.failed(error.localizedDescription))
+        }
+    }
+
+    /// Brings the library window forward, creating it the first time.
+    public func showLibrary() {
+        library.reload()
+        let window = libraryWindow ?? makeLibraryWindow()
+        libraryWindow = window
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeLibraryWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 560, height: 420),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false
+        )
+        window.title = "Lucid Library"
+        window.identifier = NSUserInterfaceItemIdentifier(SceneID.library)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: LibraryView(screenshots: self))
+        window.setFrameAutosaveName("LucidLibrary")
+        if !window.setFrameUsingName("LucidLibrary") { window.center() }
+        return window
+    }
+
+    private func report(_ error: CaptureError) {
+        lastError = error
+        let alert = NSAlert()
+        alert.messageText = error.errorDescription ?? "The screenshot failed."
+        alert.informativeText = error.recoverySuggestion ?? ""
+        if error == .screenRecordingDenied {
+            alert.addButton(withTitle: "Open System Settings")
+            alert.addButton(withTitle: "Cancel")
+            NSApp.activate()
+            if alert.runModal() == .alertFirstButtonReturn {
+                NSWorkspace.shared.open(Permission.screenRecording.settingsURL)
+            }
+        } else {
+            NSApp.activate()
+            alert.runModal()
+        }
+    }
+
+    /// Saves and registers a new shortcut. Returns false, keeping the old one, when macOS refuses it.
+    @discardableResult
+    public func setShortcut(_ next: Shortcut) -> Bool {
+        guard next.isValid else { return false }
+        guard apply(next) else {
+            apply(shortcut)
+            return false
+        }
+        shortcut = next
+        if next == .defaultScreenshot { store.reset() } else { store.save(next) }
+        return true
+    }
+
+    /// Stops the shortcut from firing while Settings records a new one.
+    public func pauseShortcut() { hotKey?.register(nil) }
+
+    public func resumeShortcut() { apply(shortcut) }
+
+    @discardableResult
+    private func apply(_ candidate: Shortcut) -> Bool {
+        let ok = hotKey?.register(candidate) ?? false
+        shortcutConflict = ok ? nil : candidate
+        return ok
+    }
+}

@@ -18,12 +18,13 @@ extension PermissionsModel {
 
 /// The menu bar menu. Each item brings Lucid forward before it opens a window.
 public struct LucidMenu: View {
-    @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
+    private let screenshots: ScreenshotController
     private let features: CaptureFeatures
 
-    public init(features: CaptureFeatures = .current) {
+    public init(screenshots: ScreenshotController, features: CaptureFeatures = .current) {
+        self.screenshots = screenshots
         self.features = features
     }
 
@@ -40,11 +41,12 @@ public struct LucidMenu: View {
 
     private func perform(_ command: MenuCommand) {
         switch command {
-        case .newScreenshot, .newRecording:
+        case .newScreenshot:
+            screenshots.takeScreenshot()
+        case .newRecording:
             break
         case .openLibrary:
-            NSApp.activate()
-            openWindow(id: SceneID.library)
+            screenshots.showLibrary()
         case .settings:
             NSApp.activate()
             openSettings()
@@ -154,18 +156,34 @@ public struct WelcomeView: View {
     }
 }
 
-/// Settings: permission state and a way back to the welcome window.
+/// Settings: the screenshot shortcut and library folder, permission state, and a way back to the welcome window.
 public struct SettingsView: View {
     @Environment(\.openWindow) private var openWindow
 
     let model: PermissionsModel
+    let screenshots: ScreenshotController
 
-    public init(model: PermissionsModel) {
+    public init(model: PermissionsModel, screenshots: ScreenshotController) {
         self.model = model
+        self.screenshots = screenshots
     }
 
     public var body: some View {
         Form {
+            Section("Screenshots") {
+                LabeledContent("Screenshot shortcut") {
+                    ShortcutRecorder(screenshots: screenshots)
+                }
+                LabeledContent("Library folder") {
+                    HStack {
+                        Text(screenshots.library.folder.path(percentEncoded: false).replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                        Button("Show in Finder") { screenshots.library.revealFolder() }
+                            .controlSize(.small)
+                    }
+                }
+            }
             Section("Permissions") {
                 PermissionsList(model: model)
                     .padding(.vertical, 4)
@@ -180,16 +198,3 @@ public struct SettingsView: View {
     }
 }
 
-/// The library window. Captures appear here once screenshots and recording land.
-public struct LibraryView: View {
-    public init() {}
-
-    public var body: some View {
-        ContentUnavailableView(
-            "No Captures Yet",
-            systemImage: "photo.on.rectangle.angled",
-            description: Text("Screenshots and recordings you take with Lucid will appear here.")
-        )
-        .frame(minWidth: 480, minHeight: 320)
-    }
-}

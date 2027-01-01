@@ -1,0 +1,24 @@
+{
+  "source": "Recorded from a MacBook Pro (M2 Max, macOS 15.8) with a 27-inch 5K external display as the main display and the built-in display arranged to its left, top edges offset. NSScreen frames are AppKit global points (origin at the main display's bottom-left, y up); Core Graphics bounds are global points with the origin at the main display's top-left, y down. The external display offers its 2560x1440-point size at 2x and at 1x; the 1x mode gives a layout whose two displays have different scales.",
+  "displays": [
+    {
+      "id": 5,
+      "name": "CB282K",
+      "frame": [0, 0, 2560, 1440],
+      "coreGraphicsBounds": [0, 0, 2560, 1440],
+      "modes": [
+        {"scale": 2, "pixelWidth": 5120, "pixelHeight": 2880},
+        {"scale": 1, "pixelWidth": 2560, "pixelHeight": 1440}
+      ]
+    },
+    {
+      "id": 1,
+      "name": "Built-in Retina Display",
+      "frame": [-1728, 0, 1728, 1117],
+      "coreGraphicsBounds": [-1728, 323, 1728, 1117],
+      "modes": [
+        {"scale": 2, "pixelWidth": 3456, "pixelHeight": 2234}
+      ]
+    }
+  ]
+}
