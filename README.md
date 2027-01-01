@@ -15,7 +15,7 @@ The [eleven settled decisions](docs/spec.md#3-the-eleven-settled-decisions) reco
 
 ## Layout
 
-Planned:
+`mac/` is planned; the other paths exist.
 
 | Path | What it holds |
 | --- | --- |
@@ -26,7 +26,17 @@ Planned:
 
 ## Building
 
-There is no code to build yet. Once `mac/` and `worker/` exist, each gets its own build and test instructions here, and CI runs them on every pull request from this repository's own branches that touches it.
+Each part has its own build and test instructions here, and CI runs them on every pull request from this repository's own branches that touches it. The Mac app's instructions come once `mac/` exists.
+
+The Worker needs Node.js 22 or later:
+
+```sh
+cd worker
+npm ci
+npm run dev        # serves the Worker locally; the demo player is at /s/demo
+npm run typecheck
+npm test
+```
 
 ## Contributing and security
 
