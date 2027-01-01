@@ -10,8 +10,6 @@ public final class ScreenshotController {
     public private(set) var shortcut: Shortcut
     /// Set when macOS refused the shortcut, such as when another app holds it.
     public private(set) var shortcutConflict: Shortcut?
-    /// The last capture failure, shown until the next attempt.
-    public var lastError: CaptureError?
     /// Goes up each time the library window is brought forward, so it rereads what it lists.
     public private(set) var libraryOpenings = 0
 
@@ -45,7 +43,6 @@ public final class ScreenshotController {
     /// Opens the picker, unless it is already open.
     public func takeScreenshot(mode: CaptureMode = .region) {
         guard !picker.isOpen else { return }
-        lastError = nil
         picker.open(mode: mode) { [weak self] target in
             guard let self, let target else { return }
             Task { await self.capture(target) }
@@ -116,7 +113,6 @@ public final class ScreenshotController {
     }
 
     private func report(_ error: CaptureError) {
-        lastError = error
         let alert = NSAlert()
         alert.messageText = error.errorDescription ?? "The screenshot failed."
         alert.informativeText = error.recoverySuggestion ?? ""

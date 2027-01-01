@@ -7,9 +7,6 @@ public final class GlobalHotKey {
     private var handlerRef: EventHandlerRef?
     private let action: @MainActor () -> Void
 
-    /// The shortcut registered now, or nil when none is, such as when another app already holds it.
-    public private(set) var registered: Shortcut?
-
     nonisolated private static let signature: OSType = 0x4C55_4344 // "LUCD"
     private static var actions: [UInt32: @MainActor () -> Void] = [:]
     private static var nextID: UInt32 = 1
@@ -39,7 +36,6 @@ public final class GlobalHotKey {
     public func register(_ shortcut: Shortcut?) -> Bool {
         if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
         hotKeyRef = nil
-        registered = nil
         guard let shortcut else { return true }
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(
@@ -48,7 +44,6 @@ public final class GlobalHotKey {
         )
         guard status == noErr, let ref else { return false }
         hotKeyRef = ref
-        registered = shortcut
         return true
     }
 }
