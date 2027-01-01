@@ -13,7 +13,11 @@ public struct RecordingManifest: Codable, Sendable, Equatable {
     public var video: Video
     public var audio: Audio?
     public var keyframes: Keyframes?
+    /// The pointer track; nil for a camera-only recording, which has no screen.
     public var cursor: String?
+    /// The camera recorded beside the screen, on the same recording time. A camera-only
+    /// recording has none: its camera is `video`, and `target.kind` is camera.
+    public var camera: Camera?
     public var frames: FrameCounts
     /// The pointer is left out of the picture; the studio draws it from `cursor.json`.
     public var pointerInVideo: Bool
@@ -34,6 +38,19 @@ public struct RecordingManifest: Codable, Sendable, Equatable {
         public var frameRate: Int
         public var codec: String
         public var fastStart: Bool
+    }
+
+    /// The camera's own file, silent: the microphone stays with the screen's sound.
+    public struct Camera: Codable, Sendable, Equatable {
+        public var file: String
+        /// The camera's name, as macOS gives it.
+        public var device: String
+        public var width: Int
+        public var height: Int
+        public var frameRate: Int
+        public var codec: String
+        public var fastStart: Bool
+        public var frames: FrameCounts
     }
 
     public struct Audio: Codable, Sendable, Equatable {

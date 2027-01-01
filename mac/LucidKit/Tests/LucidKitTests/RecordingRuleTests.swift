@@ -85,6 +85,44 @@ import Testing
         #expect(checked == sequences.count * 8)
     }
 
+    /// A track that keeps the timeline its calls build, as a RecordingWriter does.
+    final class TimelineTrack: RecordingTrack {
+        private(set) var timeline: RecordingTimeline?
+        func begin(at host: CMTime) { timeline = RecordingTimeline(start: host) }
+        func pause(at host: CMTime) { timeline?.pause(at: host) }
+        func resume(at host: CMTime) { timeline?.resume(at: host) }
+    }
+
+    /// Every track of one recording, the screen with its sound and the camera, gives a moment
+    /// the same recording time in its own file, whatever pauses and resumes came first. Bound:
+    /// up to 4 pause or resume requests at whole seconds 0 to 5, samples at every second 0 to 7,
+    /// run through RecordingClock on a screen track and a camera track.
+    @Test func theScreenAndTheCameraShareOneRecordingTime() throws {
+        let sequences = Self.actionSequences(maxLength: 4, maxTime: 5)
+        var checked = 0
+        for actions in sequences {
+            let tracks = [TimelineTrack(), TimelineTrack()]
+            let clock = RecordingClock(tracks: tracks)
+            try clock.begin(at: CMTime(value: 0, timescale: 1))
+            for action in actions {
+                switch action {
+                case .pause(let t): clock.pause(at: CMTime(value: t, timescale: 1))
+                case .resume(let t): clock.resume(at: CMTime(value: t, timescale: 1))
+                }
+            }
+            for sample in Int64(0)...7 {
+                let expected = Self.expectedTime(of: sample, after: actions).map(Double.init)
+                let host = CMTime(value: sample * 1_000_000_000, timescale: 1_000_000_000)
+                #expect(clock.timeline?.recordingTime(at: host).map(CMTimeGetSeconds) == expected, "\(actions) at \(sample)")
+                for track in tracks {
+                    #expect(track.timeline?.recordingTime(at: host).map(CMTimeGetSeconds) == expected, "\(actions) at \(sample)")
+                }
+                checked += 1
+            }
+        }
+        #expect(checked == sequences.count * 8)
+    }
+
     /// Every key press falls in exactly one typing burst, and presses under a second apart share
     /// one. Bound: every sequence of up to 5 presses, in any order, at half seconds 0 to 3.
     @Test func typingBurstsCoverEveryPressOnce() {

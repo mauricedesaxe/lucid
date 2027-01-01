@@ -4,7 +4,8 @@ import CoreVideo
 
 /// What one recording captured and wrote.
 public struct FrameCounts: Codable, Sendable, Equatable {
-    /// Screen frames captured between the start and the stop, pauses left out.
+    /// Video frames, of the screen or the camera, captured between the start and the stop,
+    /// pauses left out.
     public var captured = 0
     /// Captured frames written to the file.
     public var written = 0
@@ -12,14 +13,16 @@ public struct FrameCounts: Codable, Sendable, Equatable {
     public var dropped = 0
 }
 
-/// The media tracks ScreenCaptureKit delivers.
+/// The media tracks a recording captures: ScreenCaptureKit's screen and system audio, and the
+/// microphone from ScreenCaptureKit or, for a camera-only recording, AVFoundation.
 public enum MediaTrack: String, Codable, Sendable, CaseIterable {
     case screen
     case systemAudio
     case microphone
 }
 
-/// Writes screen frames and audio to a fast-start MP4 on one timeline.
+/// Writes video frames, of the screen or the camera, and audio to a fast-start MP4 on one
+/// timeline.
 ///
 /// Confined to the serial queue that feeds it: every call after `init` comes from that queue.
 public final class RecordingWriter: @unchecked Sendable {

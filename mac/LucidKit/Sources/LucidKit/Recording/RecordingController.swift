@@ -7,6 +7,10 @@ public struct RecordingSettings: Sendable, Equatable {
     public var systemAudio = true
     public var microphone = true
     public var frameRate = 60
+    /// Records the camera beside the screen, into camera.mp4.
+    public var camera = false
+    /// The camera to record, beside the screen or alone; nil for the Mac's default camera.
+    public var cameraID: String?
 
     public init() {}
 }
@@ -47,11 +51,41 @@ public final class RecordingController {
     public let library: RecordingLibrary
     /// Brings the library window forward; the app sets it, since that window belongs to screenshots.
     @ObservationIgnored public var showLibrary: () -> Void = {}
-    private var recorder: ScreenRecorder?
+    private var capture: Capture?
     private var pointer: PointerMonitor?
-    private var timeline: RecordingTimeline?
-    private var session: (folder: URL, createdAt: Date, target: RecordingManifest.Target)?
     private var ticker: Task<Void, Never>?
+    private let preview = CameraPreview()
+
+    /// One recording's captures and where it is saved. Exactly one of `screen` and a camera-only
+    /// `camera` writes recording.mp4; a camera beside the screen writes camera.mp4.
+    @MainActor private final class Capture {
+        let screen: ScreenRecorder?
+        let camera: CameraRecorder?
+        let clock: RecordingClock
+        let folder: URL
+        let createdAt: Date
+        let target: RecordingManifest.Target
+
+        init(screen: ScreenRecorder?, camera: CameraRecorder?, folder: URL, createdAt: Date, target: RecordingManifest.Target) {
+            self.screen = screen
+            self.camera = camera
+            self.folder = folder
+            self.createdAt = createdAt
+            self.target = target
+            clock = RecordingClock(tracks: [screen, camera].compactMap { $0 })
+        }
+
+        /// Stops every capture at one host time: the screen's result, else the camera's, and the
+        /// camera's own outcome when it recorded beside the screen.
+        func stop(at host: CMTime) async throws -> (main: RecordingWriter.Result, camera: Result<RecordingWriter.Result, any Error>?) {
+            var camera: Result<RecordingWriter.Result, any Error>?
+            if let recorder = self.camera {
+                do { camera = .success(try await recorder.stop(at: host)) } catch { camera = .failure(error) }
+            }
+            guard let screen else { return (try camera!.get(), nil) }
+            return (try await screen.stop(at: host), camera)
+        }
+    }
 
     public init(library: RecordingLibrary = .standard) {
         self.library = library
@@ -62,41 +96,29 @@ public final class RecordingController {
         phase = .preparing
         elapsed = 0
         do {
+            if target == .camera || settings.camera, await !AVCaptureDevice.requestAccess(for: .video) {
+                throw RecordingFailure.cameraOff
+            }
             if settings.microphone, await !AVCaptureDevice.requestAccess(for: .audio) {
                 throw RecordingFailure.microphoneOff
             }
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-            let resolved = try await ResolvedTarget.resolve(target, in: content)
-            displayID = Self.display(of: target, resolved: resolved)
-            let createdAt = Date()
-            let folder = try library.newRecordingFolder(at: createdAt)
-            let writer = try RecordingWriter(
-                url: folder.appending(path: RecordingPackager.videoFile),
-                options: .init(
-                    size: resolved.size, frameRate: settings.frameRate, systemAudio: settings.systemAudio,
-                    microphone: settings.microphone))
-            let recorder = ScreenRecorder(
-                target: resolved, writer: writer,
-                microphoneID: settings.microphone ? AVCaptureDevice.default(for: .audio)?.uniqueID : nil,
-                onStoppedBySystem: { [weak self] in Task { @MainActor in await self?.stop() } },
-                onFailure: { [weak self] message in Task { @MainActor in self?.fail(message) } })
-            try await recorder.start()
-            self.recorder = recorder
-            session = (folder, createdAt, .init(kind: target.kind, name: resolved.name))
+            let capture = try await makeCapture(target, settings: settings)
+            self.capture = capture
+            if let camera = capture.camera { preview.show(camera.session, on: displayID) }
 
-            // A cancel or failure during the countdown replaces or clears the recorder.
+            // A cancel or failure during the countdown replaces or clears the capture.
             for second in stride(from: Self.countdownSeconds, to: 0, by: -1) {
-                guard self.recorder === recorder else { return }
+                guard self.capture === capture else { return }
                 phase = .countdown(second)
                 try await Task.sleep(for: .seconds(1))
             }
-            guard self.recorder === recorder else { return }
-            let host = CMTime.hostNow
-            recorder.begin(at: host)
-            timeline = RecordingTimeline(start: host)
-            let pointer = PointerMonitor()
-            pointer.start()
-            self.pointer = pointer
+            guard self.capture === capture else { return }
+            try capture.clock.begin(at: .hostNow)
+            if capture.screen != nil {
+                let pointer = PointerMonitor()
+                pointer.start()
+                self.pointer = pointer
+            }
             phase = .recording
             ticker = Task { [weak self] in
                 while !Task.isCancelled {
@@ -109,16 +131,63 @@ public final class RecordingController {
         }
     }
 
+    /// Starts every capture a recording needs, in a new library folder. When one cannot start,
+    /// those already started are stopped and the folder is removed.
+    private func makeCapture(_ target: RecordingTarget, settings: RecordingSettings) async throws -> Capture {
+        let onFailure: @Sendable (String) -> Void = { [weak self] message in Task { @MainActor in self?.fail(message) } }
+        let createdAt = Date()
+        let folder = try library.newRecordingFolder(at: createdAt)
+        var camera: CameraRecorder?
+        do {
+            if target == .camera {
+                displayID = nil
+                let recorder = try CameraRecorder(
+                    cameraID: settings.cameraID, microphone: settings.microphone,
+                    url: folder.appending(path: RecordingPackager.videoFile), onFailure: onFailure)
+                try await recorder.start()
+                return Capture(
+                    screen: nil, camera: recorder, folder: folder, createdAt: createdAt,
+                    target: .init(kind: .camera, name: recorder.deviceName))
+            }
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            let resolved = try await ResolvedTarget.resolve(target, in: content)
+            displayID = Self.display(of: target, resolved: resolved)
+            if settings.camera {
+                // The microphone is recorded with the screen, so the camera's file stays silent.
+                camera = try CameraRecorder(
+                    cameraID: settings.cameraID, microphone: false,
+                    url: folder.appending(path: RecordingPackager.cameraFile), onFailure: onFailure)
+                try await camera?.start()
+            }
+            let writer = try RecordingWriter(
+                url: folder.appending(path: RecordingPackager.videoFile),
+                options: .init(
+                    size: resolved.size, frameRate: settings.frameRate, systemAudio: settings.systemAudio,
+                    microphone: settings.microphone))
+            let screen = ScreenRecorder(
+                target: resolved, writer: writer,
+                microphoneID: settings.microphone ? AVCaptureDevice.default(for: .audio)?.uniqueID : nil,
+                onStoppedBySystem: { [weak self] in Task { @MainActor in await self?.stop() } },
+                onFailure: onFailure)
+            try await screen.start()
+            return Capture(
+                screen: screen, camera: camera, folder: folder, createdAt: createdAt,
+                target: .init(kind: target.kind, name: resolved.name))
+        } catch {
+            _ = try? await camera?.stop(at: .hostNow)
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+    }
+
     public func togglePause() {
         let host = CMTime.hostNow
         switch phase {
         case .recording:
-            recorder?.pause(at: host)
-            timeline?.pause(at: host)
+            capture?.clock.pause(at: host)
             phase = .paused
         case .paused:
-            recorder?.resume(at: host)
-            timeline?.resume(at: host)
+            capture?.clock.resume(at: host)
             phase = .recording
         default:
             return
@@ -129,50 +198,56 @@ public final class RecordingController {
     /// Stops and saves. Stopping during the countdown cancels without saving anything.
     public func stop() async {
         let host = CMTime.hostNow
-        guard let recorder, let session else { return }
+        guard let capture else { return }
         if case .countdown = phase {
             await cancel()
             return
         }
         guard phase == .recording || phase == .paused else { return }
-        switch await save(recorder, session, at: host, stoppedEarly: nil) {
-        case .success: phase = .finished(session.folder)
+        switch await save(capture, at: host, stoppedEarly: nil) {
+        case .success: phase = .finished(capture.folder)
         case .failure(let error): phase = .failed(Self.message(for: error))
         }
     }
 
-    /// Finishes the file and packages it into the library. When nothing playable was written,
+    /// Finishes the files and packages them into the library. When nothing playable was written,
     /// the folder is removed.
-    private func save(
-        _ recorder: ScreenRecorder, _ session: (folder: URL, createdAt: Date, target: RecordingManifest.Target),
-        at host: CMTime, stoppedEarly: String?
-    ) async -> Result<Void, any Error> {
+    private func save(_ capture: Capture, at host: CMTime, stoppedEarly: String?) async -> Result<Void, any Error> {
         phase = .saving
         let events = pointer?.stop() ?? CursorEvents()
         let typingAvailable = pointer?.typingAvailable ?? false
         reset()
         do {
-            let result = try await recorder.stop(at: host)
-            let cursor = events.track(timeline: result.timeline, sources: result.sources, typingAvailable: typingAvailable)
+            let result = try await capture.stop(at: host)
+            let main = (capture.screen?.writer ?? capture.camera?.writer)!
+            let cursor = capture.screen == nil
+                ? nil
+                : events.track(timeline: result.main.timeline, sources: result.main.sources, typingAvailable: typingAvailable)
+            let camera = capture.screen == nil
+                ? nil
+                : capture.camera.map { camera in
+                    RecordingPackager.CameraFile(
+                        device: camera.deviceName, options: camera.writer.options, result: result.camera!)
+                }
             try await RecordingPackager.package(.init(
-                folder: session.folder, createdAt: session.createdAt, target: session.target,
-                options: recorder.writer.options, result: result, cursor: cursor, stoppedEarly: stoppedEarly))
+                folder: capture.folder, createdAt: capture.createdAt, target: capture.target,
+                options: main.options, result: result.main, cursor: cursor, camera: camera, stoppedEarly: stoppedEarly))
             libraryVersion += 1
             return .success(())
         } catch {
-            if !FileManager.default.fileExists(atPath: session.folder.appending(path: RecordingManifest.fileName).path) {
-                try? FileManager.default.removeItem(at: session.folder)
+            if !FileManager.default.fileExists(atPath: capture.folder.appending(path: RecordingManifest.fileName).path) {
+                try? FileManager.default.removeItem(at: capture.folder)
             }
             return .failure(error)
         }
     }
 
     private func cancel() async {
-        guard let recorder, let session else { return }
+        guard let capture else { return }
         reset()
         phase = .idle
-        _ = try? await recorder.stop(at: .hostNow)
-        try? FileManager.default.removeItem(at: session.folder)
+        _ = try? await capture.stop(at: .hostNow)
+        try? FileManager.default.removeItem(at: capture.folder)
     }
 
     /// Capture failed. Once recording has begun, what was recorded is finished and kept in the
@@ -180,22 +255,21 @@ public final class RecordingController {
     private func fail(_ message: String) {
         guard phase.isBusy, phase != .saving else { return }
         let host = CMTime.hostNow
-        let recorder = recorder
-        let session = session
+        let capture = capture
         let began = phase == .recording || phase == .paused
-        guard began, let recorder, let session else {
+        guard began, let capture else {
             reset()
             phase = .failed(message)
             Task {
-                _ = try? await recorder?.stop(at: .hostNow)
-                if let folder = session?.folder { try? FileManager.default.removeItem(at: folder) }
+                _ = try? await capture?.stop(at: .hostNow)
+                if let folder = capture?.folder { try? FileManager.default.removeItem(at: folder) }
             }
             return
         }
         // Saving starts now, so a Stop before the task runs cannot finish the writer twice.
         phase = .saving
         Task {
-            switch await save(recorder, session, at: host, stoppedEarly: message) {
+            switch await save(capture, at: host, stoppedEarly: message) {
             case .success: phase = .failed("\(message) What was recorded until then is in your library.")
             case .failure: phase = .failed(message)
             }
@@ -205,21 +279,21 @@ public final class RecordingController {
     private func reset() {
         ticker?.cancel()
         ticker = nil
-        recorder = nil
+        capture = nil
+        preview.close()
         // Stopping removes the typing tap, which must not outlive the monitor it reports to.
         _ = pointer?.stop()
         pointer = nil
-        timeline = nil
-        session = nil
     }
 
     private func tick() {
-        if let timeline { elapsed = timeline.elapsed(at: .hostNow).seconds }
+        if let timeline = capture?.clock.timeline { elapsed = timeline.elapsed(at: .hostNow).seconds }
     }
 
     private static func display(of target: RecordingTarget, resolved: ResolvedTarget) -> CGDirectDisplayID? {
         switch target {
         case .display(let id), .region(let id, _): return id
+        case .camera: return nil
         case .window:
             var display = CGDirectDisplayID()
             var count: UInt32 = 0
@@ -241,10 +315,12 @@ public final class RecordingController {
 
 enum RecordingFailure: Error, LocalizedError {
     case microphoneOff
+    case cameraOff
 
     var errorDescription: String? {
         switch self {
         case .microphoneOff: "Microphone is off for Lucid. Turn it on in System Settings, or record without it."
+        case .cameraOff: "Camera is off for Lucid. Turn it on in System Settings, or record without it."
         }
     }
 }

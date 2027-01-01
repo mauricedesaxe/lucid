@@ -8,8 +8,9 @@ import Testing
 /// Makes a short recording through Lucid's real writer and packager, fed the way
 /// ScreenCaptureKit feeds them: 60 fps 4:2:0 frames and 48 kHz audio stamped on the host clock.
 /// One white frame and one click share a host time after a pause, so the files show whether
-/// picture and sound stayed together.
-@Suite struct RecordingFixtureTests {
+/// picture and sound stayed together. A camera file, fed 30 fps frames, sees the same flash.
+/// Serialized: encoders of several takes at once starve each other and drop frames.
+@Suite(.serialized) struct RecordingFixtureTests {
     static let fps = 60
     static let frame = 1.0 / Double(fps)
     static let start = 1_000.0
@@ -88,58 +89,156 @@ import Testing
         #expect(RecordingLibrary(root: library).recordings().map(\.folder.lastPathComponent) == [folder.lastPathComponent])
     }
 
+    /// The camera beside the screen keeps the screen recording's clock: a flash seen by both at
+    /// one host moment, after a pause, lands at the same time in recording.mp4 and camera.mp4,
+    /// and the microphone's click with it.
+    @Test func theCameraBesideTheScreenStaysWithinOneFrameOfIt() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "LucidCameraFixture-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let manifest = try await Self.record(into: folder, camera: true)
+        let cameraURL = folder.appending(path: RecordingPackager.cameraFile)
+        let camera = try #require(manifest.camera)
+        #expect(camera.file == RecordingPackager.cameraFile && camera.fastStart && camera.frameRate == 30)
+        #expect(camera.width == Self.cameraSize.width && camera.height == Self.cameraSize.height)
+        #expect(camera.frames.dropped == 0)
+        #expect(try MP4Boxes.isFastStart(cameraURL))
+        #expect(manifest.missing.isEmpty)
+
+        let screenAsset = AVURLAsset(url: folder.appending(path: RecordingPackager.videoFile))
+        let cameraAsset = AVURLAsset(url: cameraURL)
+        #expect(try await cameraAsset.loadTracks(withMediaType: .audio).isEmpty)
+        let cameraDuration = try await cameraAsset.load(.duration).seconds
+        print("camera.mp4 lasts \(cameraDuration) s, recording.json says \(manifest.duration) s")
+        #expect(abs(cameraDuration - manifest.duration) < 1.0 / 30)
+
+        let screenFlash = try #require(try await Self.firstBrightFrame(in: screenAsset))
+        let cameraFlash = try #require(try await Self.firstBrightFrame(in: cameraAsset))
+        let microphone = try #require(try await screenAsset.loadTracks(withMediaType: .audio).last)
+        let click = try #require(try await Self.firstLoudSample(in: screenAsset, track: microphone))
+        print("screen flash \(screenFlash) s, camera flash \(cameraFlash) s, microphone click \(click) s")
+        #expect(abs(cameraFlash - Self.flashRecordingTime) < Self.frame)
+        #expect(abs(cameraFlash - screenFlash) < Self.frame)
+        #expect(abs(click - cameraFlash) < Self.frame)
+    }
+
+    /// A camera-only recording saves the same files as a screen recording, less the pointer
+    /// track: the camera with the microphone in recording.mp4, audio.m4a, keyframes and
+    /// recording.json, with sound and picture together.
+    @Test func aCameraOnlyRecordingSavesTheCameraWithTheMicrophone() async throws {
+        let library = FileManager.default.temporaryDirectory.appending(path: "LucidCameraOnly-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: library) }
+        let folder = try RecordingLibrary(root: library).newRecordingFolder(at: Date())
+        let feed = try Self.cameraFeed(url: folder.appending(path: RecordingPackager.videoFile), microphone: true)
+        let result = try await Self.feed([feed])[0]
+        let manifest = try await RecordingPackager.package(.init(
+            folder: folder, createdAt: Date(timeIntervalSince1970: 1_798_761_600),
+            target: .init(kind: .camera, name: "Fixture Camera"), options: feed.writer.options, result: result, cursor: nil))
+
+        #expect(manifest.target.kind == .camera && manifest.camera == nil && manifest.cursor == nil)
+        #expect(!FileManager.default.fileExists(atPath: folder.appending(path: RecordingPackager.cursorFile).path))
+        #expect(manifest.video.fastStart && manifest.video.frameRate == 30 && manifest.missing.isEmpty)
+        #expect(manifest.audio?.tracks == [.microphone] && manifest.keyframes != nil)
+        let asset = AVURLAsset(url: folder.appending(path: RecordingPackager.videoFile))
+        let flash = try #require(try await Self.firstBrightFrame(in: asset))
+        let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
+        let click = try #require(try await Self.firstLoudSample(in: asset, track: track))
+        print("camera-only flash \(flash) s, microphone click \(click) s")
+        #expect(abs(flash - Self.flashRecordingTime) < Self.frame && abs(click - flash) < Self.frame)
+        #expect(RecordingLibrary(root: library).recordings().first?.manifest == manifest)
+    }
+
     // MARK: - Making the fixture
 
+    /// One file the fixture writes, fed like its live source: the screen at 60 fps, a camera at 30.
+    struct Feed {
+        var writer: RecordingWriter
+        var fps: Int
+        var size: CaptureSize
+    }
+
     static func record(
-        into folder: URL, stoppedEarly: String? = nil, beforePackaging: (URL) throws -> Void = { _ in }
+        into folder: URL, stoppedEarly: String? = nil, camera: Bool = false,
+        beforePackaging: (URL) throws -> Void = { _ in }
     ) async throws -> RecordingManifest {
         let options = RecordingWriter.Options(
             size: CaptureSize(width: 320, height: 180), frameRate: fps, systemAudio: true, microphone: true)
-        let writer = try RecordingWriter(url: folder.appending(path: RecordingPackager.videoFile), options: options)
+        let screen = Feed(
+            writer: try RecordingWriter(url: folder.appending(path: RecordingPackager.videoFile), options: options),
+            fps: fps, size: options.size)
+        let cameraFeed = camera ? try cameraFeed(url: folder.appending(path: RecordingPackager.cameraFile), microphone: false) : nil
+        let results = try await feed([screen] + [cameraFeed].compactMap { $0 })
+        try beforePackaging(folder)
+        let result = results[0]
+        return try await RecordingPackager.package(.init(
+            folder: folder, createdAt: Date(timeIntervalSince1970: 1_798_761_600),
+            target: .init(kind: .display, name: "Fixture"), options: options, result: result,
+            cursor: CursorEvents().track(timeline: result.timeline, sources: result.sources, typingAvailable: false),
+            camera: cameraFeed.map { .init(device: "Fixture Camera", options: $0.writer.options, result: .success(results[1])) },
+            stoppedEarly: stoppedEarly))
+    }
 
-        // Samples in host-time order, as the one capture queue delivers them.
-        enum Sample { case frame(Double), system(Double), microphone(Double) }
+    static let cameraSize = CaptureSize(width: 192, height: 108)
+
+    static func cameraFeed(url: URL, microphone: Bool) throws -> Feed {
+        let options = RecordingWriter.Options(size: cameraSize, frameRate: 30, systemAudio: false, microphone: microphone)
+        return Feed(writer: try RecordingWriter(url: url, options: options), fps: 30, size: cameraSize)
+    }
+
+    /// Feeds every file's frames, and system and microphone audio to the files that take them, in
+    /// host-time order through one RecordingClock, then finishes each file at the stop.
+    static func feed(_ feeds: [Feed]) async throws -> [RecordingWriter.Result] {
+        // Samples in host-time order, as each capture queue delivers them.
+        enum Sample { case frame(Int, Double), system(Double), microphone(Double) }
         var samples: [(Double, Sample)] = []
-        var t = start - 0.1
-        while t < stopAt + 0.05 { samples.append((t, .frame(t))); t += frame }
-        t = start - 0.05
+        for (index, feed) in feeds.enumerated() {
+            let interval = 1 / Double(feed.fps)
+            var t = start - 0.1
+            while t < stopAt + 0.05 { samples.append((t, .frame(index, t))); t += interval }
+        }
+        var t = start - 0.05
         while t < stopAt + 0.05 { samples.append((t, .system(t))); t += 1024 / 48_000 }
         t = start - 0.013
         while t < stopAt + 0.05 { samples.append((t, .microphone(t))); t += 480 / 48_000 }
         samples.sort { $0.0 < $1.0 }
 
+        let clock = RecordingClock(tracks: feeds.map(\.writer))
         var begun = false, paused = false, resumed = false
         for (time, sample) in samples {
-            if !begun, time >= start { try writer.begin(at: CMTime(hostSeconds: start)); begun = true }
-            if !paused, time >= pauseAt { writer.pause(at: CMTime(hostSeconds: pauseAt)); paused = true }
-            if !resumed, time >= resumeAt { writer.resume(at: CMTime(hostSeconds: resumeAt)); resumed = true }
+            if !begun, time >= start { try clock.begin(at: CMTime(hostSeconds: start)); begun = true }
+            if !paused, time >= pauseAt { clock.pause(at: CMTime(hostSeconds: pauseAt)); paused = true }
+            if !resumed, time >= resumeAt { clock.resume(at: CMTime(hostSeconds: resumeAt)); resumed = true }
             switch sample {
-            case .frame(let host):
-                let bright = abs(host - flashAt) < frame / 2
-                writer.appendFrame(try pixelBuffer(bright: bright), at: CMTime(hostSeconds: host))
+            case .frame(let index, let host):
+                let feed = feeds[index]
+                let bright = abs(host - flashAt) < 0.5 / Double(feed.fps)
+                feed.writer.appendFrame(try pixelBuffer(bright: bright, size: feed.size), at: CMTime(hostSeconds: host))
             case .system(let host):
-                writer.appendAudio(try audioBuffer(at: host, frames: 1024, channels: 2), to: .systemAudio)
+                for feed in feeds where feed.writer.options.systemAudio {
+                    feed.writer.appendAudio(try audioBuffer(at: host, frames: 1024, channels: 2), to: .systemAudio)
+                }
             case .microphone(let host):
-                writer.appendAudio(try audioBuffer(at: host, frames: 480, channels: 1), to: .microphone)
+                for feed in feeds where feed.writer.options.microphone {
+                    feed.writer.appendAudio(try audioBuffer(at: host, frames: 480, channels: 1), to: .microphone)
+                }
             }
             // A real-time input needs a moment between samples, as a live capture gives it.
             try await Task.sleep(for: .microseconds(200))
         }
-        let result = try await withCheckedThrowingContinuation { continuation in
-            writer.finish(at: CMTime(hostSeconds: stopAt)) { continuation.resume(with: $0) }
+        var results: [RecordingWriter.Result] = []
+        for feed in feeds {
+            results.append(try await withCheckedThrowingContinuation { continuation in
+                feed.writer.finish(at: CMTime(hostSeconds: stopAt)) { continuation.resume(with: $0) }
+            })
         }
-        try beforePackaging(folder)
-        return try await RecordingPackager.package(.init(
-            folder: folder, createdAt: Date(timeIntervalSince1970: 1_798_761_600),
-            target: .init(kind: .display, name: "Fixture"), options: options, result: result,
-            cursor: CursorEvents().track(timeline: result.timeline, sources: result.sources, typingAvailable: false),
-            stoppedEarly: stoppedEarly))
+        return results
     }
 
-    static func pixelBuffer(bright: Bool) throws -> CVPixelBuffer {
+    static func pixelBuffer(bright: Bool, size: CaptureSize) throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         CVPixelBufferCreate(
-            nil, 320, 180, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            nil, size.width, size.height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
         let pixels = try #require(buffer)
         CVPixelBufferLockBaseAddress(pixels, [])
@@ -197,7 +296,8 @@ import Testing
             guard let pixels = sample.imageBuffer else { continue }
             CVPixelBufferLockBaseAddress(pixels, .readOnly)
             let luma = CVPixelBufferGetBaseAddressOfPlane(pixels, 0)!.assumingMemoryBound(to: UInt8.self)
-            let centre = luma[CVPixelBufferGetBytesPerRowOfPlane(pixels, 0) * 90 + 160]
+            let centre = luma[CVPixelBufferGetBytesPerRowOfPlane(pixels, 0) * (CVPixelBufferGetHeight(pixels) / 2)
+                + CVPixelBufferGetWidth(pixels) / 2]
             CVPixelBufferUnlockBaseAddress(pixels, .readOnly)
             if centre > 128 { return sample.presentationTimeStamp.seconds }
         }

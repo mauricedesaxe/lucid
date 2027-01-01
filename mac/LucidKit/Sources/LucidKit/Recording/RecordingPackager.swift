@@ -3,12 +3,14 @@ import CoreGraphics
 import Foundation
 
 /// Turns a finished recording.mp4 into the files the studio and sharing read: audio.m4a,
-/// keyframes.webp, cursor.json and recording.json, all in the recording's folder.
+/// keyframes.webp, cursor.json and recording.json, all in the recording's folder. A recording
+/// with the camera beside the screen also has camera.mp4, written while recording.
 public enum RecordingPackager {
     public static let videoFile = "recording.mp4"
     public static let audioFile = "audio.m4a"
     public static let keyframesFile = "keyframes.webp"
     public static let cursorFile = "cursor.json"
+    public static let cameraFile = "camera.mp4"
 
     public enum Failure: Error, Equatable, LocalizedError {
         case audioExport(String)
@@ -26,14 +28,18 @@ public enum RecordingPackager {
         public var target: RecordingManifest.Target
         public var options: RecordingWriter.Options
         public var result: RecordingWriter.Result
-        public var cursor: CursorTrack
+        /// nil for a camera-only recording.
+        public var cursor: CursorTrack?
+        /// The camera beside the screen, when it was recorded.
+        public var camera: CameraFile?
         /// Why capture ended before the person stopped it, when it did.
         public var stoppedEarly: String?
 
         public init(
             folder: URL, createdAt: Date, target: RecordingManifest.Target, options: RecordingWriter.Options,
-            result: RecordingWriter.Result, cursor: CursorTrack, stoppedEarly: String? = nil
+            result: RecordingWriter.Result, cursor: CursorTrack?, camera: CameraFile? = nil, stoppedEarly: String? = nil
         ) {
+            self.camera = camera
             self.stoppedEarly = stoppedEarly
             self.folder = folder
             self.createdAt = createdAt
@@ -41,6 +47,19 @@ public enum RecordingPackager {
             self.options = options
             self.result = result
             self.cursor = cursor
+        }
+    }
+
+    /// camera.mp4 as its writer finished it, or why it could not.
+    public struct CameraFile: Sendable {
+        public var device: String
+        public var options: RecordingWriter.Options
+        public var result: Swift.Result<RecordingWriter.Result, any Error>
+
+        public init(device: String, options: RecordingWriter.Options, result: Swift.Result<RecordingWriter.Result, any Error>) {
+            self.device = device
+            self.options = options
+            self.result = result
         }
     }
 
@@ -64,10 +83,23 @@ public enum RecordingPackager {
             try await writeKeyframes(
                 from: asset, duration: input.result.duration.seconds, to: input.folder.appending(path: keyframesFile))
         } ?? nil
-        let cursorSaved = await attempt(cursorFile) {
-            try RecordingManifest.encoder().encode(input.cursor).write(to: input.folder.appending(path: cursorFile))
-            return true
-        } ?? false
+        var cursorSaved = false
+        if let cursor = input.cursor {
+            cursorSaved = await attempt(cursorFile) {
+                try RecordingManifest.encoder().encode(cursor).write(to: input.folder.appending(path: cursorFile))
+                return true
+            } ?? false
+        }
+        var camera: RecordingManifest.Camera?
+        if let file = input.camera {
+            camera = await attempt(cameraFile) {
+                let result = try file.result.get()
+                return RecordingManifest.Camera(
+                    file: cameraFile, device: file.device, width: file.options.size.width, height: file.options.size.height,
+                    frameRate: file.options.frameRate, codec: "h264",
+                    fastStart: try MP4Boxes.isFastStart(input.folder.appending(path: cameraFile)), frames: result.counts)
+            }
+        }
 
         let manifest = RecordingManifest(
             createdAt: input.createdAt,
@@ -79,6 +111,7 @@ public enum RecordingPackager {
             audio: audio ? .init(file: audioFile, tracks: input.result.audioTracks) : nil,
             keyframes: keyframes,
             cursor: cursorSaved ? cursorFile : nil,
+            camera: camera,
             frames: input.result.counts,
             pointerInVideo: false,
             stoppedEarly: input.stoppedEarly,
