@@ -84,3 +84,8 @@ public struct RecordingManifest: Codable, Sendable, Equatable {
         return decoder
     }
 }
+
+extension RecordingManifest {
+    /// True when recording.mp4, and camera.mp4 beside it, are saved fast start.
+    public var isFastStart: Bool { video.fastStart && camera?.fastStart != false }
+}

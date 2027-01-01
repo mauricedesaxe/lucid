@@ -44,18 +44,21 @@ struct LucidApp: App {
         let controller = ScreenshotController(recordings: recording)
         controller.start()
         recording.showLibrary = { controller.showLibrary() }
-        Task { await recording.recoverInterrupted() }
+        Task {
+            await recording.recoverInterrupted()
+            await recording.finishFastStart()
+        }
         _screenshots = State(initialValue: controller)
         _recording = State(initialValue: recording)
         #if DEBUG
-        let environment = ProcessInfo.processInfo.environment
-        if let folder = environment[LiveMicrophoneTake.environmentKey] {
-            Task { @MainActor in
-                await LiveMicrophoneTake.run(
-                    into: URL(filePath: folder), playTone: environment[LiveMicrophoneTake.toneKey] != "0")
-                NSApp.terminate(nil)
+            let environment = ProcessInfo.processInfo.environment
+            if let folder = environment[LiveMicrophoneTake.environmentKey] {
+                Task { @MainActor in
+                    await LiveMicrophoneTake.run(
+                        into: URL(filePath: folder), playTone: environment[LiveMicrophoneTake.toneKey] != "0")
+                    NSApp.terminate(nil)
+                }
             }
-        }
         #endif
     }
 }
