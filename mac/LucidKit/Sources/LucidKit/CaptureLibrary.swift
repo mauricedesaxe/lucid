@@ -38,7 +38,7 @@ public final class CaptureLibrary {
 
     /// Reads the folder again, newest first.
     public func reload() {
-        let keys: [URLResourceKey] = [.creationDateKey, .isRegularFileKey]
+        let keys: [URLResourceKey] = [.creationDateKey]
         let urls = (try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
         items = urls
             .filter { $0.pathExtension.lowercased() == "png" }
@@ -46,7 +46,11 @@ public final class CaptureLibrary {
                 let values = try? url.resourceValues(forKeys: Set(keys))
                 return LibraryItem(url: url, created: values?.creationDate ?? .distantPast, pixelSize: Self.pixelSize(of: url))
             }
-            .sorted { ($0.created, $0.name) > ($1.created, $1.name) }
+            .sorted(by: Self.newestFirst)
+    }
+
+    private static func newestFirst(_ a: LibraryItem, _ b: LibraryItem) -> Bool {
+        (a.created, a.name) > (b.created, b.name)
     }
 
     /// Saves `image` as a PNG at its full pixel size, recording `scale` as its resolution so Retina shots
@@ -76,9 +80,10 @@ public final class CaptureLibrary {
             throw LibraryError.cannotWrite(url)
         }
         try fileManager.moveItem(at: staging, to: url)
-        reload()
-        // Listed URLs may resolve symlinks in the folder path, such as /var to /private/var.
-        return items.first { $0.url.lastPathComponent == url.lastPathComponent } ?? LibraryItem(url: url, created: date, pixelSize: PixelSize(width: image.width, height: image.height))
+        let item = LibraryItem(url: url, created: date, pixelSize: PixelSize(width: image.width, height: image.height))
+        items.append(item)
+        items.sort(by: Self.newestFirst)
+        return item
     }
 
     /// "Lucid 2027-01-01 at 17.05.03.png", with " 2", " 3"… when a shot in the same second exists.
@@ -102,7 +107,7 @@ public final class CaptureLibrary {
     public func delete(_ item: LibraryItem) throws -> URL? {
         var trashed: NSURL?
         try fileManager.trashItem(at: item.url, resultingItemURL: &trashed)
-        reload()
+        items.removeAll { $0.url == item.url }
         return trashed as URL?
     }
 
