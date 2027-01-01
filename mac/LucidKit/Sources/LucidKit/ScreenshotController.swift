@@ -50,8 +50,6 @@ public final class ScreenshotController {
     }
 
     func capture(_ target: CaptureTarget) async {
-        // Let the window server drop the overlays before the capture reads the screen.
-        try? await Task.sleep(for: .milliseconds(120))
         do {
             let shot = try await capturer.capture(target)
             let item = try library.save(shot.image, scale: shot.scale)
