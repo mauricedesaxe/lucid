@@ -9,11 +9,14 @@ public enum RecordingTarget: Sendable, Equatable {
     case window(CGWindowID)
     /// A rectangle of a display, in points from the display's top-left corner.
     case region(CGDirectDisplayID, CGRect)
+    /// The camera alone, through AVFoundation, with no Screen Recording permission needed.
+    case camera
 
     public enum Kind: String, Codable, Sendable, CaseIterable, Identifiable {
         case display
         case window
         case region
+        case camera
 
         public var id: String { rawValue }
 
@@ -22,6 +25,7 @@ public enum RecordingTarget: Sendable, Equatable {
             case .display: "Display"
             case .window: "Window"
             case .region: "Area"
+            case .camera: "Camera"
             }
         }
     }
@@ -31,6 +35,7 @@ public enum RecordingTarget: Sendable, Equatable {
         case .display: .display
         case .window: .window
         case .region: .region
+        case .camera: .camera
         }
     }
 }
@@ -48,11 +53,13 @@ struct ResolvedTarget {
     enum Failure: Error, Equatable, LocalizedError {
         case displayGone
         case windowGone
+        case notAScreen
 
         var errorDescription: String? {
             switch self {
             case .displayGone: "That display is no longer connected."
             case .windowGone: "That window has closed."
+            case .notAScreen: "A camera recording has no screen to capture."
             }
         }
     }
@@ -90,6 +97,8 @@ struct ResolvedTarget {
                 filter: filter, sourceRect: nil, screenRect: window.frame,
                 size: CaptureSize(points: window.frame.size, scale: CGFloat(info.pointPixelScale)),
                 name: windowName(window))
+        case .camera:
+            throw Failure.notAScreen
         }
     }
 

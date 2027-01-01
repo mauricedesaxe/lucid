@@ -5,7 +5,7 @@ import ScreenCaptureKit
 ///
 /// All three outputs arrive on one serial queue, the writer's, so they reach it in order and
 /// the writer needs no lock.
-final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, RecordingTrack, @unchecked Sendable {
     let writer: RecordingWriter
     private let queue = DispatchQueue(label: "io.github.mauricedesaxe.Lucid.recording", qos: .userInteractive)
     private let filter: SCContentFilter

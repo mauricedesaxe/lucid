@@ -16,10 +16,14 @@ public struct NewRecordingView: View {
     @State private var windowID: CGWindowID?
     @State private var region: CGRect?
     @State private var settings = RecordingSettings()
+    @State private var cameras: [CameraDevice] = []
     @State private var loadError: String?
 
     public init(controller: RecordingController) {
         self.controller = controller
+        // Without Screen Recording permission only the camera can record, so open there rather
+        // than on a screen source whose first read would raise the permission prompt or error.
+        _kind = State(initialValue: CGPreflightScreenCaptureAccess() ? .display : .camera)
     }
 
     public var body: some View {
@@ -39,6 +43,8 @@ public struct NewRecordingView: View {
                             Text(ResolvedTarget.windowName(window)).tag(Optional(window.windowID))
                         }
                     }
+                case .camera:
+                    cameraPicker("Camera")
                 case .region:
                     displayPicker
                     LabeledContent("Area") {
@@ -51,14 +57,20 @@ public struct NewRecordingView: View {
                 }
             }
             Section {
-                Toggle("System audio", isOn: $settings.systemAudio)
+                if kind != .camera {
+                    Toggle("System audio", isOn: $settings.systemAudio)
+                }
                 Toggle("Microphone", isOn: $settings.microphone)
-                Picker("Frame rate", selection: $settings.frameRate) {
-                    Text("30 fps").tag(30)
-                    Text("60 fps").tag(60)
+                if kind != .camera {
+                    Picker("Frame rate", selection: $settings.frameRate) {
+                        Text("30 fps").tag(30)
+                        Text("60 fps").tag(60)
+                    }
+                    Toggle("Camera", isOn: $settings.camera)
+                    if settings.camera { cameraPicker("Camera device") }
                 }
             }
-            if let message = loadError ?? failureMessage {
+            if let message = (kind == .camera ? nil : loadError) ?? failureMessage {
                 Section {
                     Label(message, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
@@ -73,15 +85,36 @@ public struct NewRecordingView: View {
                     Spacer()
                     Button("Record") { record() }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(target == nil || controller.phase.isBusy)
+                        .disabled(target == nil || (settings.camera && kind != .camera && cameras.isEmpty) || controller.phase.isBusy)
                 }
             }
         }
         .formStyle(.grouped)
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
-        .task { await load() }
+        // A camera recording needs no Screen Recording permission, so the screen's windows and
+        // displays are read only while a screen source is picked.
+        .task(id: kind) {
+            loadCameras()
+            if kind != .camera { await load() }
+        }
         .onAppear { NSApp.activate() }
+    }
+
+    private func cameraPicker(_ title: String) -> some View {
+        Picker(title, selection: $settings.cameraID) {
+            if cameras.isEmpty { Text("No camera connected").tag(String?.none) }
+            ForEach(cameras) { camera in
+                Text(camera.name).tag(Optional(camera.id))
+            }
+        }
+    }
+
+    private func loadCameras() {
+        cameras = CameraDevice.connected()
+        if !cameras.contains(where: { $0.id == settings.cameraID }) {
+            settings.cameraID = cameras.first { $0.id == CameraDevice.defaultID }?.id ?? cameras.first?.id
+        }
     }
 
     private var displayPicker: some View {
@@ -103,6 +136,7 @@ public struct NewRecordingView: View {
         case .display: displayID.map(RecordingTarget.display)
         case .window: windowID.map(RecordingTarget.window)
         case .region: displayID.flatMap { id in region.map { .region(id, $0) } }
+        case .camera: cameras.isEmpty ? nil : .camera
         }
     }
 
@@ -134,7 +168,8 @@ public struct NewRecordingView: View {
         // would let the controls window of the last recording close the one opened here.
         dismissWindow()
         openWindow(id: SceneID.recordingControls)
-        let settings = settings
+        var settings = settings
+        if kind == .camera { settings.camera = false }
         Task { await controller.start(target, settings: settings) }
     }
 }
@@ -249,7 +284,7 @@ struct RecordingRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "film")
+            Image(systemName: recording.manifest.target.kind == .camera ? "video" : "film")
                 .font(.title2)
                 .foregroundStyle(.secondary)
                 .frame(width: 28)
@@ -272,7 +307,7 @@ struct RecordingRow: View {
             manifest.target.name,
             RecordingControlsView.clock(manifest.duration),
             "\(manifest.video.width) × \(manifest.video.height) at \(manifest.video.frameRate) fps",
-        ] + (manifest.stoppedEarly == nil ? [] : ["Stopped early"])
+        ] + (manifest.camera == nil ? [] : ["With camera"]) + (manifest.stoppedEarly == nil ? [] : ["Stopped early"])
         return parts.joined(separator: " · ")
     }
 }
