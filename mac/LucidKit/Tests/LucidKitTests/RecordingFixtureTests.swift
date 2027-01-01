@@ -9,7 +9,10 @@ import Testing
 /// ScreenCaptureKit feeds them: 60 fps 4:2:0 frames and 48 kHz audio stamped on the host clock.
 /// One white frame and one click share a host time after a pause, so the files show whether
 /// picture and sound stayed together. A camera file, fed 30 fps frames, sees the same flash.
-/// Serialized: encoders of several takes at once starve each other and drop frames.
+///
+/// Its tests, and the recovery tests nested in it, run one at a time: the fixture feeds samples
+/// faster than real time, so another recording running at once takes the encoder and disk from it
+/// and the writer drops frames.
 @Suite(.serialized) struct RecordingFixtureTests {
     static let fps = 60
     static let frame = 1.0 / Double(fps)
@@ -32,8 +35,14 @@ import Testing
 
         #expect(try MP4Boxes.isFastStart(video))
         #expect(try MP4Boxes.topLevel(of: video).prefix(2) == ["ftyp", "moov"])
+        // Written as fragments while recording, saved as one ordinary movie.
+        #expect(try !MP4Boxes.isFragmented(video))
         #expect(try MP4Boxes.isFastStart(audio))
-        #expect(manifest.frames.dropped == 0)
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: folder.path)) == [
+            RecordingPackager.videoFile, RecordingPackager.audioFile, RecordingPackager.keyframesFile,
+            RecordingPackager.cursorFile, RecordingManifest.fileName,
+        ])
+        #expect(manifest.frames?.dropped == 0)
         #expect(manifest.missing.isEmpty && manifest.stoppedEarly == nil)
         #expect(abs(manifest.duration - 2.5) < 0.001)
         #expect(manifest.audio?.tracks == [.systemAudio, .microphone])
@@ -41,6 +50,8 @@ import Testing
         let asset = AVURLAsset(url: video)
         let duration = try await asset.load(.duration).seconds
         #expect(abs(duration - manifest.duration) < Self.frame)
+
+        #expect(try await Self.framesAreStoredInDisplayOrder(in: asset))
 
         let flash = try #require(try await Self.firstBrightFrame(in: asset))
         print("flash frame at \(flash) s, expected \(Self.flashRecordingTime) s")
@@ -102,8 +113,8 @@ import Testing
         let camera = try #require(manifest.camera)
         #expect(camera.file == RecordingPackager.cameraFile && camera.fastStart && camera.frameRate == 30)
         #expect(camera.width == Self.cameraSize.width && camera.height == Self.cameraSize.height)
-        #expect(camera.frames.dropped == 0)
-        #expect(try MP4Boxes.isFastStart(cameraURL))
+        #expect(camera.frames?.dropped == 0)
+        #expect(try MP4Boxes.isFastStart(cameraURL) && !MP4Boxes.isFragmented(cameraURL))
         #expect(manifest.missing.isEmpty)
 
         let screenAsset = AVURLAsset(url: folder.appending(path: RecordingPackager.videoFile))
@@ -158,24 +169,33 @@ import Testing
         var size: CaptureSize
     }
 
+    static let options = RecordingWriter.Options(
+        size: CaptureSize(width: 320, height: 180), frameRate: fps, systemAudio: true, microphone: true)
+    static let session = RecordingSession(
+        createdAt: Date(timeIntervalSince1970: 1_798_761_600), target: .init(kind: .display, name: "Fixture"),
+        options: options)
+
+    /// Records the fixture into `folder`, with the camera beside the screen when `camera`, and
+    /// saves it the way the app does. `whileRecording` sees each sample's host time once it has
+    /// been handed to the writers.
     static func record(
         into folder: URL, stoppedEarly: String? = nil, camera: Bool = false,
-        beforePackaging: (URL) throws -> Void = { _ in }
+        beforePackaging: (URL) throws -> Void = { _ in }, whileRecording: (Double) async throws -> Void = { _ in }
     ) async throws -> RecordingManifest {
-        let options = RecordingWriter.Options(
-            size: CaptureSize(width: 320, height: 180), frameRate: fps, systemAudio: true, microphone: true)
         let screen = Feed(
             writer: try RecordingWriter(url: folder.appending(path: RecordingPackager.videoFile), options: options),
             fps: fps, size: options.size)
         let cameraFeed = camera ? try cameraFeed(url: folder.appending(path: RecordingPackager.cameraFile), microphone: false) : nil
-        let results = try await feed([screen] + [cameraFeed].compactMap { $0 })
+        var session = session
+        session.camera = cameraFeed.map { .init(device: "Fixture Camera", options: $0.writer.options) }
+        try session.start(in: folder)
+        let results = try await feed([screen] + [cameraFeed].compactMap { $0 }, whileRecording: whileRecording)
         try beforePackaging(folder)
         let result = results[0]
-        return try await RecordingPackager.package(.init(
-            folder: folder, createdAt: Date(timeIntervalSince1970: 1_798_761_600),
-            target: .init(kind: .display, name: "Fixture"), options: options, result: result,
+        return try await RecordingPackager.save(.init(
+            folder: folder, createdAt: session.createdAt, target: session.target, options: options, result: result,
             cursor: CursorEvents().track(timeline: result.timeline, sources: result.sources, typingAvailable: false),
-            camera: cameraFeed.map { .init(device: "Fixture Camera", options: $0.writer.options, result: .success(results[1])) },
+            camera: session.camera.map { .init(device: $0.device, options: $0.options, result: .success(results[1])) },
             stoppedEarly: stoppedEarly))
     }
 
@@ -188,7 +208,10 @@ import Testing
 
     /// Feeds every file's frames, and system and microphone audio to the files that take them, in
     /// host-time order through one RecordingClock, then finishes each file at the stop.
-    static func feed(_ feeds: [Feed]) async throws -> [RecordingWriter.Result] {
+    /// `whileRecording` sees each sample's host time once it has been handed to the writers.
+    static func feed(
+        _ feeds: [Feed], whileRecording: (Double) async throws -> Void = { _ in }
+    ) async throws -> [RecordingWriter.Result] {
         // Samples in host-time order, as each capture queue delivers them.
         enum Sample { case frame(Int, Double), system(Double), microphone(Double) }
         var samples: [(Double, Sample)] = []
@@ -225,6 +248,7 @@ import Testing
             }
             // A real-time input needs a moment between samples, as a live capture gives it.
             try await Task.sleep(for: .microseconds(200))
+            try await whileRecording(time)
         }
         var results: [RecordingWriter.Result] = []
         for feed in feeds {
@@ -283,6 +307,22 @@ import Testing
     }
 
     // MARK: - Measuring the files
+
+    /// Whether each stored frame is shown after the one stored before it, as with no reordering.
+    static func framesAreStoredInDisplayOrder(in asset: AVURLAsset) async throws -> Bool {
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        reader.add(output)
+        reader.startReading()
+        var last = CMTime.negativeInfinity
+        while let sample = output.copyNextSampleBuffer() {
+            guard sample.numSamples > 0 else { continue }
+            guard sample.presentationTimeStamp > last else { return false }
+            last = sample.presentationTimeStamp
+        }
+        return reader.status == .completed
+    }
 
     static func firstBrightFrame(in asset: AVURLAsset) async throws -> Double? {
         let track = try #require(try await asset.loadTracks(withMediaType: .video).first)

@@ -105,3 +105,11 @@ import Testing
         #expect(throws: MP4Boxes.Failure.truncated(offset: 16)) { try MP4Boxes.topLevel(of: url) }
     }
 }
+
+@Suite struct RecordingMessageTests {
+    @Test func aDescriptionWithoutAFullStopEndsAsASentence() {
+        let failure = RecordingWriter.Failure.writer("The operation could not be completed")
+        #expect(RecordingController.message(for: failure) == "Lucid could not write the video: The operation could not be completed.")
+        #expect(RecordingController.message(for: RecordingWriter.Failure.notStarted) == "The recording never started.")
+    }
+}

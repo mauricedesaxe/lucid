@@ -7,7 +7,8 @@ public struct FrameCounts: Codable, Sendable, Equatable {
     /// Video frames, of the screen or the camera, captured between the start and the stop,
     /// pauses left out.
     public var captured = 0
-    /// Captured frames written to the file.
+    /// Captured frames handed to the file. When the writer stopped early, the file keeps those
+    /// up to its last whole fragment.
     public var written = 0
     /// Captured frames the encoder was not ready for.
     public var dropped = 0
@@ -21,12 +22,16 @@ public enum MediaTrack: String, Codable, Sendable, CaseIterable {
     case microphone
 }
 
-/// Writes video frames, of the screen or the camera, and audio to a fast-start MP4 on one
-/// timeline.
+/// Writes video frames, of the screen or the camera, and audio to an MP4 on one timeline.
+///
+/// While recording, the file is a fragmented MP4 that gains a fragment every
+/// `fragmentInterval`, so when the writer fails, as on a full disk, or Lucid quits, the file still
+/// opens and plays up to its last whole fragment. Finishing turns it into an ordinary MP4;
+/// `RecordingPackager` then moves its index to the front for fast start.
 ///
 /// Confined to the serial queue that feeds it: every call after `init` comes from that queue.
 public final class RecordingWriter: @unchecked Sendable {
-    public struct Options: Sendable, Equatable {
+    public struct Options: Codable, Sendable, Equatable {
         public var size: CaptureSize
         public var frameRate: Int
         public var systemAudio: Bool
@@ -47,6 +52,9 @@ public final class RecordingWriter: @unchecked Sendable {
         public var timeline: RecordingTimeline
         public var audioTracks: [MediaTrack]
         public var sources: [(host: CMTime, rect: CGRect)]
+        /// Why the writer stopped before the end, when it did. The file then holds what reached
+        /// the disk up to its last whole fragment, which can be shorter than `duration`.
+        public var failure: Failure?
     }
 
     public enum Failure: Error, Equatable, LocalizedError {
@@ -60,6 +68,10 @@ public final class RecordingWriter: @unchecked Sendable {
             }
         }
     }
+
+    /// How much recording a crash or a failed write can lose at most, besides what the encoder
+    /// still holds.
+    public static let fragmentInterval = CMTime(value: 1, timescale: 1)
 
     public let url: URL
     public let options: Options
@@ -83,7 +95,7 @@ public final class RecordingWriter: @unchecked Sendable {
         self.url = url
         self.options = options
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        writer.shouldOptimizeForNetworkUse = true
+        writer.movieFragmentInterval = Self.fragmentInterval
 
         let pixels = Double(options.size.width * options.size.height)
         video = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -99,6 +111,9 @@ public final class RecordingWriter: @unchecked Sendable {
                 AVVideoAverageBitRateKey: Int(pixels * Double(options.frameRate) * 0.08),
                 AVVideoExpectedSourceFrameRateKey: options.frameRate,
                 AVVideoMaxKeyFrameIntervalKey: options.frameRate * 2,
+                // Reordered frames make the fragmented writer fail partway through a live capture
+                // (-16341, an invalid sample time), so frames are stored in the order they are shown.
+                AVVideoAllowFrameReorderingKey: false,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
             ],
         ])
@@ -219,23 +234,28 @@ public final class RecordingWriter: @unchecked Sendable {
     }
 
     /// Ends recording time at a host time, holds the last frame until then and finishes the file.
+    /// Once recording has begun it always hands back a result; a writer that failed, before or
+    /// while finishing, leaves the fragments already on disk and names why in `failure`.
     public func finish(at host: CMTime, completion: @escaping @Sendable (Swift.Result<Result, Failure>) -> Void) {
         guard let timeline else { return completion(.failure(.notStarted)) }
-        if let failure { return completion(.failure(failure)) }
         let end = timeline.elapsed(at: host)
+        var result = Result(
+            duration: end, counts: counts, timeline: timeline,
+            audioTracks: MediaTrack.allCases.filter(audioWritten.contains), sources: sources)
+        if let failure {
+            result.failure = failure
+            return completion(.success(result))
+        }
         if let lastFrame, end > lastVideoTime { write(lastFrame, at: end, captured: false) }
         video.markAsFinished()
         audio.values.forEach { $0.markAsFinished() }
         writer.endSession(atSourceTime: end)
-        let result = Result(
-            duration: end, counts: counts, timeline: timeline,
-            audioTracks: MediaTrack.allCases.filter(audioWritten.contains), sources: sources)
-        writer.finishWriting { [self] in
-            if writer.status == .completed {
-                completion(.success(result))
-            } else {
-                completion(.failure(.writer(writer.error?.localizedDescription ?? "did not finish")))
+        writer.finishWriting { [self, result] in
+            var finished = result
+            if writer.status != .completed {
+                finished.failure = .writer(writer.error?.localizedDescription ?? "did not finish")
             }
+            completion(.success(finished))
         }
     }
 

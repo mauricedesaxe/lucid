@@ -12,6 +12,7 @@ public enum MP4Boxes {
         }
     }
 
+    /// The top-level box types in file order; throws when the last box runs past the end of the file.
     public static func topLevel(of url: URL) throws -> [String] {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -30,7 +31,7 @@ public enum MP4Boxes {
             } else if size == 0 {
                 size = length - offset
             }
-            guard size >= 8 else { throw Failure.truncated(offset: offset) }
+            guard size >= 8, offset + size <= length else { throw Failure.truncated(offset: offset) }
             offset += size
         }
         return types
@@ -42,5 +43,10 @@ public enum MP4Boxes {
         let types = try topLevel(of: url)
         guard let moov = types.firstIndex(of: "moov") else { return false }
         return types.firstIndex(of: "mdat").map { moov < $0 } ?? true
+    }
+
+    /// True while the file is still a fragmented movie, as a recording cut short leaves it.
+    public static func isFragmented(_ url: URL) throws -> Bool {
+        try topLevel(of: url).contains("moof")
     }
 }

@@ -2,22 +2,29 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 
-/// Turns a finished recording.mp4 into the files the studio and sharing read: audio.m4a,
-/// keyframes.webp, cursor.json and recording.json, all in the recording's folder. A recording
-/// with the camera beside the screen also has camera.mp4, written while recording.
+/// Turns a recording.mp4 into the files the studio and sharing read: a fast-start
+/// recording.mp4, audio.m4a, keyframes.webp, cursor.json and recording.json, all in the
+/// recording's folder. A recording with the camera beside the screen also has camera.mp4,
+/// written while recording and made fast start here too.
 public enum RecordingPackager {
     public static let videoFile = "recording.mp4"
     public static let audioFile = "audio.m4a"
     public static let keyframesFile = "keyframes.webp"
     public static let cursorFile = "cursor.json"
     public static let cameraFile = "camera.mp4"
+    /// Where the fast-start copy of recording.mp4 is made before it replaces the original.
+    static let fastStartFile = "recording.fast-start.mp4"
+    /// The same for camera.mp4.
+    static let cameraFastStartFile = "camera.fast-start.mp4"
 
     public enum Failure: Error, Equatable, LocalizedError {
         case audioExport(String)
+        case nothingRecorded
 
         public var errorDescription: String? {
             switch self {
             case .audioExport(let reason): "Lucid could not save audio.m4a: \(reason)"
+            case .nothingRecorded: "Nothing was recorded."
             }
         }
     }
@@ -27,26 +34,45 @@ public enum RecordingPackager {
         public var createdAt: Date
         public var target: RecordingManifest.Target
         public var options: RecordingWriter.Options
-        public var result: RecordingWriter.Result
-        /// nil for a camera-only recording.
+        /// Seconds of recording time; nil reads it from the video, as when the writer stopped
+        /// early and the file is shorter than the clock.
+        public var duration: Double?
+        /// Audio tracks in the video; nil reads them from the video.
+        public var audioTracks: [MediaTrack]?
+        public var counts: FrameCounts?
+        /// The pointer track; nil for a camera-only recording, or when Lucid quit before it
+        /// was saved.
         public var cursor: CursorTrack?
         /// The camera beside the screen, when it was recorded.
         public var camera: CameraFile?
         /// Why capture ended before the person stopped it, when it did.
         public var stoppedEarly: String?
 
+        /// A recording the writer handed back, whole or stopped early.
         public init(
             folder: URL, createdAt: Date, target: RecordingManifest.Target, options: RecordingWriter.Options,
             result: RecordingWriter.Result, cursor: CursorTrack?, camera: CameraFile? = nil, stoppedEarly: String? = nil
         ) {
+            self.init(
+                folder: folder, createdAt: createdAt, target: target, options: options, camera: camera,
+                stoppedEarly: stoppedEarly)
+            duration = result.failure == nil ? result.duration.seconds : nil
+            audioTracks = result.failure == nil ? result.audioTracks : nil
+            counts = result.counts
+            self.cursor = cursor
+        }
+
+        /// A recording known only by its folder, as after Lucid quit while recording.
+        public init(
+            folder: URL, createdAt: Date, target: RecordingManifest.Target, options: RecordingWriter.Options,
+            camera: CameraFile? = nil, stoppedEarly: String?
+        ) {
             self.camera = camera
-            self.stoppedEarly = stoppedEarly
             self.folder = folder
             self.createdAt = createdAt
             self.target = target
             self.options = options
-            self.result = result
-            self.cursor = cursor
+            self.stoppedEarly = stoppedEarly
         }
     }
 
@@ -54,13 +80,43 @@ public enum RecordingPackager {
     public struct CameraFile: Sendable {
         public var device: String
         public var options: RecordingWriter.Options
-        public var result: Swift.Result<RecordingWriter.Result, any Error>
+        /// nil when Lucid quit before the camera's writer finished.
+        public var result: Swift.Result<RecordingWriter.Result, any Error>?
 
-        public init(device: String, options: RecordingWriter.Options, result: Swift.Result<RecordingWriter.Result, any Error>) {
+        public init(device: String, options: RecordingWriter.Options, result: Swift.Result<RecordingWriter.Result, any Error>?) {
             self.device = device
             self.options = options
             self.result = result
         }
+    }
+
+    /// Saves a recording to the library, however it ended: frees the disk space set aside for
+    /// saving, packages whatever the video holds and clears the in-progress mark. A folder whose
+    /// video holds nothing playable is removed and `Failure.nothingRecorded` thrown. When
+    /// recording.json itself cannot be written the folder is kept, still marked in progress, so
+    /// `RecordingRecovery` can save it later.
+    @discardableResult
+    public static func save(_ input: Input) async throws -> RecordingManifest {
+        let folder = input.folder
+        for file in [RecordingSession.reserveFile, fastStartFile, cameraFastStartFile] {
+            try? FileManager.default.removeItem(at: folder.appending(path: file))
+        }
+        guard await hasPlayableVideo(folder.appending(path: videoFile)) else {
+            try? FileManager.default.removeItem(at: folder)
+            throw Failure.nothingRecorded
+        }
+        let manifest = try await package(input)
+        try? FileManager.default.removeItem(at: folder.appending(path: RecordingSession.fileName))
+        return manifest
+    }
+
+    /// True when the file opens with a video track holding at least one frame.
+    public static func hasPlayableVideo(_ url: URL) async -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path),
+            let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+            let range = try? await track.load(.timeRange)
+        else { return false }
+        return range.duration > .zero
     }
 
     /// Writes every file it can. A file that cannot be made is left out of recording.json and
@@ -69,19 +125,27 @@ public enum RecordingPackager {
     @discardableResult
     public static func package(_ input: Input) async throws -> RecordingManifest {
         let video = input.folder.appending(path: videoFile)
-        let asset = AVURLAsset(url: video)
         var missing: [String] = []
         func attempt<T>(_ file: String, _ make: () async throws -> T) async -> T? {
             do { return try await make() } catch {
+                // A file cut short by a full disk is removed, so the space goes to the next one.
+                if file != videoFile { try? FileManager.default.removeItem(at: input.folder.appending(path: file)) }
                 missing.append("\(file): \(RecordingController.message(for: error))")
                 return nil
             }
         }
-        let fastStart = await attempt(videoFile) { try MP4Boxes.isFastStart(video) } ?? false
+        await makeFastStart(video)
+        let fastStart = await attempt(videoFile) { try MP4Boxes.isFastStart(video) && !MP4Boxes.isFragmented(video) } ?? false
+        let asset = AVURLAsset(url: video)
+        var duration = input.duration ?? 0
+        if input.duration == nil, let length = try? await asset.load(.duration), length.isNumeric {
+            duration = length.seconds
+        }
+        var audioTracks = input.audioTracks ?? []
+        if input.audioTracks == nil { audioTracks = await audioTracksIn(asset, options: input.options) }
         let audio = await attempt(audioFile) { try await exportAudio(from: asset, to: input.folder.appending(path: audioFile)) } ?? false
         let keyframes = await attempt(keyframesFile) {
-            try await writeKeyframes(
-                from: asset, duration: input.result.duration.seconds, to: input.folder.appending(path: keyframesFile))
+            try await writeKeyframes(from: asset, duration: duration, to: input.folder.appending(path: keyframesFile))
         } ?? nil
         var cursorSaved = false
         if let cursor = input.cursor {
@@ -89,35 +153,75 @@ public enum RecordingPackager {
                 try RecordingManifest.encoder().encode(cursor).write(to: input.folder.appending(path: cursorFile))
                 return true
             } ?? false
+        } else if input.target.kind != .camera {
+            missing.append("\(cursorFile): Lucid quit before the pointer track was saved.")
         }
         var camera: RecordingManifest.Camera?
         if let file = input.camera {
+            let url = input.folder.appending(path: cameraFile)
             camera = await attempt(cameraFile) {
-                let result = try file.result.get()
+                // A camera writer that stopped early still leaves the fragments it wrote.
+                await makeFastStart(url, copyName: cameraFastStartFile)
+                guard await hasPlayableVideo(url) else { throw Failure.nothingRecorded }
                 return RecordingManifest.Camera(
                     file: cameraFile, device: file.device, width: file.options.size.width, height: file.options.size.height,
                     frameRate: file.options.frameRate, codec: "h264",
-                    fastStart: try MP4Boxes.isFastStart(input.folder.appending(path: cameraFile)), frames: result.counts)
+                    fastStart: try MP4Boxes.isFastStart(url) && !MP4Boxes.isFragmented(url),
+                    frames: try? file.result?.get().counts)
             }
         }
 
         let manifest = RecordingManifest(
             createdAt: input.createdAt,
             target: input.target,
-            duration: input.result.duration.seconds,
+            duration: duration,
             video: .init(
                 file: videoFile, width: input.options.size.width, height: input.options.size.height,
                 frameRate: input.options.frameRate, codec: "h264", fastStart: fastStart),
-            audio: audio ? .init(file: audioFile, tracks: input.result.audioTracks) : nil,
+            audio: audio ? .init(file: audioFile, tracks: audioTracks) : nil,
             keyframes: keyframes,
             cursor: cursorSaved ? cursorFile : nil,
             camera: camera,
-            frames: input.result.counts,
+            frames: input.counts,
             pointerInVideo: false,
             stoppedEarly: input.stoppedEarly,
             missing: missing)
-        try RecordingManifest.encoder().encode(manifest).write(to: input.folder.appending(path: RecordingManifest.fileName))
+        // Atomic, so a write that fails on a full disk or is cut short by a quit leaves no
+        // recording.json, and the folder stays marked in progress for recovery.
+        try RecordingManifest.encoder().encode(manifest).write(
+            to: input.folder.appending(path: RecordingManifest.fileName), options: .atomic)
         return manifest
+    }
+
+    /// Rewrites a video with its index first, as a fragmented or unfinished file needs. The
+    /// original stays in place until the copy, `copyName` beside it, is complete, so a full disk
+    /// or a quit during the copy loses nothing.
+    static func makeFastStart(_ video: URL, copyName: String = fastStartFile) async {
+        if (try? MP4Boxes.isFastStart(video) && !MP4Boxes.isFragmented(video)) == true { return }
+        let copy = video.deletingLastPathComponent().appending(path: copyName)
+        try? FileManager.default.removeItem(at: copy)
+        guard let export = AVAssetExportSession(asset: AVURLAsset(url: video), presetName: AVAssetExportPresetPassthrough)
+        else { return }
+        export.shouldOptimizeForNetworkUse = true
+        do {
+            try await export.export(to: copy, as: .mp4)
+            _ = try FileManager.default.replaceItemAt(video, withItemAt: copy)
+        } catch {
+            try? FileManager.default.removeItem(at: copy)
+        }
+    }
+
+    /// The audio tracks a video holds, in the order the writer adds them: system audio, then the
+    /// microphone, each only when it was on and has sound in the file.
+    static func audioTracksIn(_ asset: AVURLAsset, options: RecordingWriter.Options) async -> [MediaTrack] {
+        let recorded = [(MediaTrack.systemAudio, options.systemAudio), (.microphone, options.microphone)]
+            .filter(\.1).map(\.0)
+        let tracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+        var kept: [MediaTrack] = []
+        for (kind, track) in zip(recorded, tracks) {
+            if let range = try? await track.load(.timeRange), range.duration > .zero { kept.append(kind) }
+        }
+        return kept
     }
 
     /// Mixes every audio track into one fast-start M4A; false when the recording has no audio.
