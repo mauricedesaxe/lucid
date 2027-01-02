@@ -21,6 +21,11 @@ class TouchedTest(unittest.TestCase):
         self.assertTrue(changes.touched(["mac/Lucid/App.swift"])["mac"])
         self.assertTrue(changes.touched(["worker/src/index.ts"])["worker"])
         self.assertTrue(changes.touched(["worker/wrangler.jsonc"])["worker"])
+        # The Mac job runs its Swift checks script, so a change to it runs that job too.
+        self.assertEqual(
+            changes.touched(["ci/swift_checks.py"]),
+            {"ci": True, "docs": False, "mac": True, "worker": False},
+        )
         self.assertEqual(
             changes.touched([".github/workflows/preview.yml"]),
             {"ci": True, "docs": False, "mac": False, "worker": False},
