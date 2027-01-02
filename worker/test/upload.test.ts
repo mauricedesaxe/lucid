@@ -93,7 +93,8 @@ describe("starting an upload", () => {
   test.each([
     ["a part under 5 MiB", { file: "rendition", size: 20 * MiB, partSize: 5 * MiB - 1 }],
     ["a part over 5 GiB", { file: "rendition", size: 20 * MiB, partSize: 5 * 1024 * MiB + 1 }],
-    ["more than 10,000 parts", { file: "rendition", size: 5 * MiB * 10_000 + 1, partSize: 5 * MiB }],
+    ["more than 100 parts", { file: "rendition", size: 5 * MiB * 100 + 1, partSize: 5 * MiB }],
+    ["a file too large for 100 parts of 5 GiB", { file: "rendition", size: 500 * 1024 * MiB + 1 }],
     ["an empty file", { file: "audio", size: 0, partSize: 5 * MiB }],
     ["annotations over 1 MiB", { file: "annotations", size: MiB + 1, partSize: 5 * MiB }],
   ])("refuses %s", async (_, body) => {
@@ -119,6 +120,16 @@ describe("starting an upload", () => {
       body: JSON.stringify(body),
     });
     expect((await worker.fetch(request, { ...env, R2_SECRET_ACCESS_KEY: undefined })).status).toBe(503);
+  });
+
+  test("signs at most 10 part targets a call", async () => {
+    const captureId = await createCapture();
+    const upload = await startUpload(captureId, 1, { file: "rendition", size: 20 * 5 * MiB });
+    const md5 = `${"A".repeat(22)}==`;
+    const ask = (count: number) =>
+      owner(`/api/uploads/${upload.id}/parts`, { body: { parts: Array.from({ length: count }, (_, i) => ({ number: i + 1, md5 })) } });
+    expect((await ask(10)).status).toBe(200);
+    expect((await ask(11)).status).toBe(400);
   });
 });
 

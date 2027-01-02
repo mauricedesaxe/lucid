@@ -14,13 +14,16 @@ import { TokenBytes, randomToken, recordId } from "./tokens";
 const mebibyte = 1024 * 1024;
 
 export const UploadLimits = {
-  // R2: every part but the last is the same size, from 5 MiB to 5 GiB, at most 10,000 of them.
+  // R2: every part but the last is the same size, from 5 MiB to 5 GiB.
   minPartSize: 5 * mebibyte,
   maxPartSize: 5 * 1024 * mebibyte,
-  maxParts: 10_000,
+  // R2 allows 10,000 parts, but listing and completing read every part, and on Workers Free a
+  // request gets 10 ms of CPU: measured on Cloudflare, 100 parts took 5 ms and 400 took 16 ms.
+  maxParts: 100,
   // The Worker reads annotations.json whole to check it holds only public fields.
   maxAnnotationsSize: mebibyte,
-  targetsPerCall: 100,
+  // Signing a target costs CPU too: 100 in one call took 11 to 48 ms on Cloudflare.
+  targetsPerCall: 10,
   // An upload not completed by then is expired here and aborted in R2 by the bucket's lifecycle
   // rule (worker/r2-lifecycle.json), which uses the same age.
   maxAgeDays: 7,
@@ -61,14 +64,21 @@ export function partLength({ size, partSize }: PartPlan, number: number): number
   return Math.min(partSize, size - (number - 1) * partSize);
 }
 
+// The part size an upload gets when the client names none: the smallest whole number of MiB, at
+// least R2's smallest part, that fits the file in maxParts parts.
+export function defaultPartSize(size: number): number {
+  return Math.max(UploadLimits.minPartSize, Math.ceil(size / UploadLimits.maxParts / mebibyte) * mebibyte);
+}
+
 const startUpload = z
   .strictObject({
     file: revisionFile,
     size: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-    partSize: z.number().int().min(UploadLimits.minPartSize).max(UploadLimits.maxPartSize),
+    partSize: z.number().int().min(UploadLimits.minPartSize).max(UploadLimits.maxPartSize).optional(),
   })
-  .refine((plan) => partCount(plan) <= UploadLimits.maxParts, {
-    message: `size needs more than ${UploadLimits.maxParts} parts; use larger parts`,
+  .transform(({ partSize, ...rest }) => ({ ...rest, partSize: partSize ?? defaultPartSize(rest.size) }))
+  .refine((plan) => partCount(plan) <= UploadLimits.maxParts && plan.partSize <= UploadLimits.maxPartSize, {
+    message: `size needs more than ${UploadLimits.maxParts} parts of at most ${UploadLimits.maxPartSize} bytes; use larger parts`,
     path: ["partSize"],
   })
   .refine(({ file, size }) => file !== "annotations" || size <= UploadLimits.maxAnnotationsSize, {

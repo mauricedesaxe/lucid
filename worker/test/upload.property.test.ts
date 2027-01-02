@@ -13,6 +13,7 @@ import {
   resetStorage,
   sendParts,
   startUpload,
+  startedUpload,
   useS3StandIn,
 } from "./fixtures";
 import { sha256Base64 } from "./s3-stand-in";
@@ -29,7 +30,7 @@ import { sha256Base64 } from "./s3-stand-in";
 // bytes. A bounded check does not apply: sizes and interruption points are too many to run every one.
 
 const seed = 20270102;
-// 200 plans of up to hundreds of presigned parts each: about 10 s here, over 30 s on a CI runner.
+// 200 plans of up to 100 presigned parts each: seconds here, longer on a CI runner.
 const realPlanTimeoutMs = 120_000;
 
 const realPartSizes = [8, 16, 32, 64, 128].map((n) => n * MiB);
@@ -54,6 +55,24 @@ const export4k60 = fc.record({
 });
 
 type Export = typeof export4k60 extends fc.Arbitrary<infer T> ? T : never;
+
+const maxParts = 100;
+
+const maxTargets = 10;
+
+const maxPart = 5 * 1024 * MiB;
+
+// A file to plan: a real export, any size up to and past the largest the Worker takes, or a size
+// where the default part size steps to the next MiB; with no part size, or one the Mac might pick.
+const plannedUpload = fc.record({
+  size: fc.oneof(
+    export4k60.map((shape) => realSize(shape)),
+    fc.bigInt({ min: 1n, max: BigInt(maxParts * maxPart + MiB) }).map(Number),
+    fc.constantFrom(maxParts * maxPart, maxParts * maxPart + 1),
+    fc.tuple(fc.integer({ min: 1, max: 1024 * 5 }), fc.integer({ min: -1, max: 1 })).map(([mib, step]) => mib * maxParts * MiB + step),
+  ),
+  partSize: fc.option(fc.constantFrom(minPart, ...realPartSizes), { nil: undefined }),
+});
 
 function realSize(shape: Export): number {
   return Math.round((shape.seconds * shape.megabitsPerSecond * 1_000_000) / 8);
@@ -152,8 +171,10 @@ describe("a resumed upload reads back what was written", () => {
   });
 
   // The Worker's part plan for the real export: every byte of the file in exactly one part, every
-  // part but the last partSize long, as R2 needs to complete it.
-  test("with the real export's part plan, every byte in exactly one part", async () => {
+  // part but the last partSize long, as R2 needs to complete it, in at most maxParts parts asked
+  // for maxTargets at a time, so no call reads more parts than the CPU budget allows. Without a
+  // part size the Worker picks the smallest whole number of MiB, at least 5 MiB, that fits.
+  test("with the real export's part plan, every byte in exactly one part, within the part budget", async () => {
     vi.restoreAllMocks();
     useS3StandIn();
     await resetStorage();
@@ -161,23 +182,41 @@ describe("a resumed upload reads back what was written", () => {
     const target = z.object({ parts: z.array(z.object({ number: z.number(), size: z.number() })) });
     let revision = 0;
     await fc.assert(
-      fc.asyncProperty(export4k60, async (shape) => {
-        const size = realSize(shape);
+      fc.asyncProperty(plannedUpload, async ({ size, partSize }) => {
         revision += 1;
-        const upload = await startUpload(captureId, revision, { file: "rendition", size, partSize: shape.partSize });
-        const count = Math.ceil(size / shape.partSize);
+        const response = await owner(`/api/captures/${captureId}/revisions/${revision}/uploads`, { body: { file: "rendition", size, partSize } });
+        // Refused exactly when no allowed part size fits: the client's own, or any up to 5 GiB.
+        const fits = partSize === undefined ? size <= maxParts * maxPart : Math.ceil(size / partSize) <= maxParts;
+        if (!fits) {
+          expect(response.status).toBe(400);
+          return;
+        }
+        expect(response.status, await response.clone().text()).toBe(201);
+        const upload = startedUpload.parse(await response.json());
+        const chosen = upload.partSize;
+        const count = Math.ceil(size / chosen);
         expect(upload.partCount).toBe(count);
+        expect(count).toBeLessThanOrEqual(maxParts);
+        if (partSize === undefined) {
+          // The default: whole MiB, from 5 MiB to 5 GiB, and the smallest such size that fits.
+          expect(chosen % MiB).toBe(0);
+          expect(chosen).toBeGreaterThanOrEqual(minPart);
+          expect(chosen).toBeLessThanOrEqual(maxPart);
+          if (chosen > minPart) expect(Math.ceil(size / (chosen - MiB))).toBeGreaterThan(maxParts);
+        } else {
+          expect(chosen).toBe(partSize);
+        }
         const md5 = `${"A".repeat(22)}==`;
         const sizes: number[] = [];
-        for (let first = 1; first <= count; first += 100) {
-          const numbers = Array.from({ length: Math.min(100, count - first + 1) }, (_, i) => first + i);
-          const response = await owner(`/api/uploads/${upload.id}/parts`, { body: { parts: numbers.map((number) => ({ number, md5 })) } });
-          sizes.push(...target.parse(await response.json()).parts.map((p) => p.size));
+        for (let first = 1; first <= count; first += maxTargets) {
+          const numbers = Array.from({ length: Math.min(maxTargets, count - first + 1) }, (_, i) => first + i);
+          const signed = await owner(`/api/uploads/${upload.id}/parts`, { body: { parts: numbers.map((number) => ({ number, md5 })) } });
+          sizes.push(...target.parse(await signed.json()).parts.map((p) => p.size));
         }
         expect(sizes.reduce((a, b) => a + b, 0)).toBe(size);
-        expect(sizes.slice(0, -1).every((s) => s === shape.partSize)).toBe(true);
+        expect(sizes.slice(0, -1).every((s) => s === chosen)).toBe(true);
         expect(sizes.at(-1)).toBeGreaterThan(0);
-        expect(sizes.at(-1)).toBeLessThanOrEqual(shape.partSize);
+        expect(sizes.at(-1)).toBeLessThanOrEqual(chosen);
       }),
       { seed, numRuns: 200 },
     );
