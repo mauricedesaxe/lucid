@@ -51,7 +51,7 @@ public struct RecordingSession: Codable, Sendable, Equatable {
 }
 
 /// Saves recordings that Lucid quit before saving: their video, and camera.mp4 when the camera
-/// was recorded beside the screen, is a fragmented MP4 that plays up to its last whole fragment,
+/// was recorded beside the screen, is a fragmented MP4 that plays what reached the disk,
 /// so it is packaged like any recording that stopped early.
 public enum RecordingRecovery {
     public static let quitMessage = "Lucid quit before this recording was saved. What reached the disk is kept."

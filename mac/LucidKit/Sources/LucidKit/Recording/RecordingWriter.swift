@@ -8,7 +8,7 @@ public struct FrameCounts: Codable, Sendable, Equatable {
     /// pauses left out.
     public var captured = 0
     /// Captured frames handed to the file. When the writer stopped early, the file keeps those
-    /// up to its last whole fragment.
+    /// that reached the disk: its whole fragments, or what of the first one did.
     public var written = 0
     /// Captured frames the encoder was not ready for.
     public var dropped = 0
@@ -26,7 +26,7 @@ public enum MediaTrack: String, Codable, Sendable, CaseIterable {
 ///
 /// While recording, the file is a fragmented MP4 that gains a fragment every
 /// `fragmentInterval`, so when the writer fails, as on a full disk, or Lucid quits, the file still
-/// opens and plays up to its last whole fragment. Finishing turns it into an ordinary MP4;
+/// opens and plays what reached the disk: its whole fragments, or what of the first one did. Finishing turns it into an ordinary MP4;
 /// `RecordingPackager` then moves its index to the front for fast start.
 ///
 /// Confined to the serial queue that feeds it: every call after `init` comes from that queue.
@@ -53,7 +53,8 @@ public final class RecordingWriter: @unchecked Sendable {
         public var audioTracks: [MediaTrack]
         public var sources: [(host: CMTime, rect: CGRect)]
         /// Why the writer stopped before the end, when it did. The file then holds what reached
-        /// the disk up to its last whole fragment, which can be shorter than `duration`.
+        /// the disk, its whole fragments or what of the first one did, which can be shorter than
+        /// `duration`.
         public var failure: Failure?
     }
 
@@ -98,38 +99,44 @@ public final class RecordingWriter: @unchecked Sendable {
         writer.movieFragmentInterval = Self.fragmentInterval
 
         let pixels = Double(options.size.width * options.size.height)
-        video = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: options.size.width,
-            AVVideoHeightKey: options.size.height,
-            AVVideoColorPropertiesKey: [
-                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
-            ],
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: Int(pixels * Double(options.frameRate) * 0.08),
-                AVVideoExpectedSourceFrameRateKey: options.frameRate,
-                AVVideoMaxKeyFrameIntervalKey: options.frameRate * 2,
-                // Reordered frames make the fragmented writer fail partway through a live capture
-                // (-16341, an invalid sample time), so frames are stored in the order they are shown.
-                AVVideoAllowFrameReorderingKey: false,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-            ],
-        ])
+        video = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: options.size.width,
+                AVVideoHeightKey: options.size.height,
+                AVVideoColorPropertiesKey: [
+                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                    AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+                ],
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: Int(pixels * Double(options.frameRate) * 0.08),
+                    AVVideoExpectedSourceFrameRateKey: options.frameRate,
+                    AVVideoMaxKeyFrameIntervalKey: options.frameRate * 2,
+                    // Reordered frames make the fragmented writer fail partway through a live capture
+                    // (-16341, an invalid sample time), so frames are stored in the order they are shown.
+                    AVVideoAllowFrameReorderingKey: false,
+                    AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                ],
+            ])
         video.expectsMediaDataInRealTime = true
         adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: nil)
         writer.add(video)
 
         var audio: [MediaTrack: AVAssetWriterInput] = [:]
-        for (track, on, channels) in [(MediaTrack.systemAudio, options.systemAudio, 2), (.microphone, options.microphone, 1)]
+        for (track, on, channels) in [
+            (MediaTrack.systemAudio, options.systemAudio, 2), (.microphone, options.microphone, 1),
+        ]
         where on {
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 48_000,
-                AVNumberOfChannelsKey: channels,
-                AVEncoderBitRateKey: channels == 2 ? 192_000 : 96_000,
-            ])
+            let input = AVAssetWriterInput(
+                mediaType: .audio,
+                outputSettings: [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC,
+                    AVSampleRateKey: 48_000,
+                    AVNumberOfChannelsKey: channels,
+                    AVEncoderBitRateKey: channels == 2 ? 192_000 : 96_000,
+                ])
             input.expectsMediaDataInRealTime = true
             writer.add(input)
             audio[track] = input
@@ -189,7 +196,8 @@ public final class RecordingWriter: @unchecked Sendable {
         var position = next
         while position < start {
             let frames = Int(min(start - position, 4_096))
-            guard let silence = Self.silence(like: format, frames: frames, at: CMTime(value: position, timescale: scale)),
+            guard
+                let silence = Self.silence(like: format, frames: frames, at: CMTime(value: position, timescale: scale)),
                 input.isReadyForMoreMediaData, input.append(silence)
             else { return }
             position += Int64(frames)
@@ -212,14 +220,19 @@ public final class RecordingWriter: @unchecked Sendable {
     /// Silent linear PCM in the same format as the track's own buffers.
     static func silence(like format: CMFormatDescription, frames: Int, at time: CMTime) -> CMSampleBuffer? {
         guard let description = format.audioStreamBasicDescription else { return nil }
-        let planes = description.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        let planes =
+            description.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
             ? Int(description.mChannelsPerFrame) : 1
         let bytes = frames * Int(description.mBytesPerFrame) * planes
         var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil, customBlockSource: nil,
-            offsetToData: 0, dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr,
-            let block, CMBlockBufferFillDataBytes(with: 0, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes) == noErr
+        guard
+            CMBlockBufferCreateWithMemoryBlock(
+                allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil, customBlockSource: nil,
+                offsetToData: 0, dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
+                == noErr,
+            let block,
+            CMBlockBufferFillDataBytes(with: 0, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes)
+                == noErr
         else { return nil }
         var sample: CMSampleBuffer?
         CMAudioSampleBufferCreateReadyWithPacketDescriptions(
@@ -261,19 +274,39 @@ public final class RecordingWriter: @unchecked Sendable {
         }
     }
 
-    /// Cuts a file the writer stopped writing early back to its last whole fragment.
+    /// Cuts a file the writer stopped writing early back to what reached the disk.
     ///
     /// When the disk fills partway through a fragment's samples, AVFoundation still writes that
     /// fragment's index where the samples stopped reaching the disk, at the start of a disk block.
     /// The index then lists samples the file does not hold, and every export of the file fails
     /// with -11880 (Invalid sample cursor), so audio.m4a and the fast-start copy cannot be made.
     /// Cutting the file before that index keeps what the writer keeps when the disk fills between
-    /// fragments: every whole fragment. A file whose fragments are all whole is left as it is.
+    /// fragments: every whole fragment. When the index is the first fragment's movie header, which
+    /// the file cannot play without, it is rewritten in its place to list only the samples on disk.
+    /// A file whose fragments are all whole is left as it is.
     public static func dropIncompleteFragments(_ url: URL) {
-        guard let cut = try? MP4Boxes.firstIncompleteFragment(in: url), let handle = try? FileHandle(forWritingTo: url)
+        guard let cut = try? MP4Boxes.incompleteFragmentCut(in: url), let handle = try? FileHandle(forUpdating: url)
         else { return }
-        try? handle.truncate(atOffset: cut)
-        try? handle.close()
+        defer { try? handle.close() }
+        do {
+            let length = try handle.seekToEnd()
+            try handle.seek(toOffset: cut.offset)
+            let replaced = try handle.read(upToCount: cut.index.count) ?? Data()
+            do {
+                try handle.seek(toOffset: cut.offset)
+                try handle.write(contentsOf: cut.index)
+            } catch {
+                // The disk refused the new header, perhaps partway: the file goes back to how it was.
+                try handle.seek(toOffset: cut.offset)
+                try handle.write(contentsOf: replaced)
+                try handle.truncate(atOffset: length)
+                return
+            }
+            try handle.truncate(atOffset: cut.offset + UInt64(cut.index.count))
+        } catch {
+            // The disk refused a read, the restore or the cut; nothing more can be done for the
+            // file here, so the caller goes on with it as it is.
+        }
     }
 
     private func write(_ frame: CVPixelBuffer, at time: CMTime, captured: Bool) {
