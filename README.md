@@ -37,6 +37,12 @@ xcodebuild -project mac/Lucid.xcodeproj -scheme Lucid -configuration Release -de
 
 The app lands in `mac/build/Build/Products/Release/Lucid.app`, ad-hoc signed. CI attaches it zipped as the `Lucid-app` artifact.
 
+CI also lints the Swift files a change touches. These block when the change adds them: force unwraps, force casts and force tries; a catch block that is empty with no comment saying why; a SwiftLint suppression that covers a whole file or gives no rule and reason; a test disabled or skipped unconditionally; and a new function, or one made more complex, whose complexity is above 20. Findings already on the base branch only advise. Every Swift file a change adds or edits must also match `mac/.swift-format` with swift-format 6.2.3, the formatter that ships with Xcode 26.3 (`xcrun swift-format --version`). Check a file as CI does, and fix it in place by replacing `lint --strict` with `format --in-place`:
+
+```sh
+xcrun swift-format lint --strict --configuration mac/.swift-format path/to/File.swift
+```
+
 The Worker needs Node.js 22 or later:
 
 ```sh

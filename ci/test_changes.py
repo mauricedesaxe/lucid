@@ -71,6 +71,27 @@ class RangeTest(unittest.TestCase):
     def test_reads_the_paths_between_two_commits(self) -> None:
         self.assertEqual(self.paths(self.base, self.head), ["docs/spec.md"])
 
+    def test_a_path_git_would_quote_still_reaches_its_job(self) -> None:
+        (self.root / "mac").mkdir()
+        (self.root / "mac" / "\u00c9cran.swift").write_text("let x = 1\n")
+        head = self.commit("mac")
+        paths = self.paths(self.head, head)
+        self.assertEqual(paths, ["mac/\u00c9cran.swift"])
+        self.assertTrue(changes.touched(paths or [])["mac"])
+
+    def test_a_name_that_is_not_utf8_still_reaches_its_job(self) -> None:
+        git = shutil.which("git")
+        assert git is not None
+        blob = self.git("hash-object", "-w", "LICENSE")
+        subprocess.run(  # noqa: S603 -- fixed git command in a temporary repository
+            [git, "update-index", "--add", "--cacheinfo", f"100644,{blob}".encode() + b",mac/\xff.swift"],
+            cwd=self.root, check=True, capture_output=True,
+        )
+        self.git("commit", "-q", "-m", "raw name")
+        paths = self.paths(self.head, self.git("rev-parse", "HEAD"))
+        self.assertEqual(paths, [os.fsdecode(b"mac/\xff.swift")])
+        self.assertTrue(changes.touched(paths or [])["mac"])
+
     def test_an_unreadable_range_gives_none_so_every_job_runs(self) -> None:
         self.assertIsNone(self.paths("0" * 40, self.head))
         self.assertIsNone(self.paths("", self.head))

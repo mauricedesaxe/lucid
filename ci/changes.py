@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import os
 import re
 import shutil
 import subprocess
@@ -37,14 +38,15 @@ def changed_paths(base: str, head: str) -> list[str] | None:
     if git is None or not SHA.fullmatch(base) or set(base) == {"0"} or not SHA.fullmatch(head):
         return None
     result = subprocess.run(  # noqa: S603 -- both commits are checked as 40-digit ids above
-        [git, "diff", "--name-only", f"{base}...{head}"],
+        # -z prints each path raw; without it Git quotes a name such as mac/Écran.swift, which no pattern matches.
+        [git, "diff", "--name-only", "-z", f"{base}...{head}"],
         capture_output=True,
-        text=True,
         check=False,
     )
     if result.returncode != 0:
         return None
-    return [line for line in result.stdout.splitlines() if line]
+    # Split the raw bytes before decoding: a name need not be UTF-8, and text mode would turn a \r into \n.
+    return [os.fsdecode(path) for path in result.stdout.split(b"\0") if path]
 
 
 def main(argv: list[str]) -> int:
