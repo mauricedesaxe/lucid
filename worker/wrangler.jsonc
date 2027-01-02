@@ -1,11 +1,40 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
+  // Production: deployed by .github/workflows/deploy.yml on pushes to main.
   "name": "lucid",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
-  // No production route yet: each pull request gets a preview URL only.
-  "workers_dev": false,
-  "preview_urls": true,
+  "workers_dev": true,
+  // Old versions of the production Worker would read production data, so it has no preview URLs.
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  // Tests import the sample recording in media/ as bytes.
   "rules": [{ "type": "Data", "globs": ["**/*.mp4"], "fallthrough": false }],
-  "observability": { "enabled": true }
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "lucid",
+      "database_id": "8717927b-a7f1-4f42-a251-384f30db6171",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "lucid-media" }],
+  "env": {
+    // Pull request previews (.github/workflows/preview.yml): a separate Worker with its own
+    // database and bucket, so a preview never reads production data.
+    "preview": {
+      "name": "lucid-preview",
+      "workers_dev": false,
+      "preview_urls": true,
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "lucid-preview",
+          "database_id": "72bf32dc-6943-4609-92b5-f72364559146",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "lucid-preview-media" }]
+    }
+  }
 }

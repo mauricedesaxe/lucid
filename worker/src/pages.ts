@@ -1,4 +1,4 @@
-import type { Share } from "./shares";
+import type { SharedRevision } from "./db";
 
 const styles = `
   :root { color-scheme: dark; --bg: #0d0f12; --panel: #16191e; --line: #262a31; --fg: #eef0f3; --muted: #9aa1ac; --accent: #7aa2ff; }
@@ -42,8 +42,8 @@ ${html`<title>${title} · Lucid</title>`}
 </html>`;
 }
 
-export function playerPage(id: string, share: Share): string {
-  const src = `/s/${encodeURIComponent(id)}/video.mp4`;
+export function playerPage(token: string, share: SharedRevision): string {
+  const src = `/s/${encodeURIComponent(token)}/video.mp4`;
   return page(
     share.title,
     html`<video controls playsinline preload="metadata" src="${src}"></video>
@@ -54,5 +54,5 @@ export function playerPage(id: string, share: Share): string {
 
 export const notFoundPage = page(
   "Not found",
-  "<h1>This link does not exist</h1><p>Check the address, or ask for a new link.</p>",
+  "<h1>This link is not available</h1><p>It may have been revoked. Ask the person who shared it for a new link.</p>",
 );
