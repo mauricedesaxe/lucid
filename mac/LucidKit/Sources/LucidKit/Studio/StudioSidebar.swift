@@ -14,8 +14,17 @@ struct StudioSidebar: View {
             if let zoom = model.zoom {
                 ZoomInspector(model: model, zoom: zoom)
             }
-            PictureControls(model: model)
-            CursorControls(model: model)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    PictureControls(model: model)
+                    CursorControls(model: model)
+                    if model.cameraLayout != nil {
+                        CameraControls(model: model)
+                    }
+                    FrameControls(model: model)
+                }
+            }
+            .frame(maxHeight: 330)
             List {
                 Section("Marks") {
                     ForEach(model.marks) { timed in MarkRangeRow(model: model, timed: timed) }
@@ -32,19 +41,7 @@ struct StudioSidebar: View {
                 Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let progress = model.exportProgress {
-                ProgressView(value: progress) { Text("Exporting…") }
-            }
-            HStack {
-                if let exported = model.exported {
-                    Button("Show Export") { NSWorkspace.shared.activateFileViewerSelecting([exported]) }
-                }
-                Spacer()
-                Button("Export MP4") { Task { await model.export() } }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!model.canExport)
-                    .accessibilityIdentifier("export")
-            }
+            ExportControls(model: model)
         }
         .padding()
     }
@@ -238,5 +235,223 @@ private struct MarkRangeRow: View {
         let from = RecordingEditorModel.stamp(timed.start)
         let to = timed.end.map(RecordingEditorModel.stamp) ?? "the end"
         return timed.start == 0 && timed.end == nil ? "Whole recording" : "From \(from) to \(to) of the recording"
+    }
+}
+
+/// The camera recorded beside the screen: shown or not, as a bubble or a side panel, its shape, size and corner, and
+/// hiding it over the selected part.
+private struct CameraControls: View {
+    let model: RecordingEditorModel
+    /// The size while its slider is dragged; the layout changes when the drag ends.
+    @State private var size: Double?
+
+    var body: some View {
+        if let layout = model.cameraLayout {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Show camera", isOn: Binding(get: { layout.shown }, set: { model.setCameraShown($0) }))
+                    .font(.headline)
+                    .accessibilityIdentifier("camera-shown")
+                Picker(
+                    "Layout", selection: Binding(get: { layout.placement }, set: { model.setCameraPlacement($0) })
+                ) {
+                    ForEach(CameraLayout.Placement.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("camera-placement")
+                if layout.placement == .bubble {
+                    Picker("Shape", selection: Binding(get: { layout.shape }, set: { model.setCameraShape($0) })) {
+                        ForEach(CameraLayout.Shape.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("camera-shape")
+                }
+                HStack {
+                    Text("Size").frame(width: 58, alignment: .leading)
+                    Slider(
+                        value: Binding(get: { size ?? layout.size }, set: { size = $0 }), in: CameraLayout.sizes,
+                        step: 0.01
+                    ) { editing in
+                        if !editing, let size {
+                            model.setCameraSize(size)
+                            self.size = nil
+                        }
+                    }
+                    .accessibilityIdentifier("camera-size")
+                    Text("\(Int(((size ?? layout.size) * 100).rounded()))%").monospacedDigit().frame(width: 38)
+                }
+                Picker(
+                    layout.placement == .bubble ? "Corner" : "Side",
+                    // A side panel takes its corner's side, so a top corner shows as Left or Right too.
+                    selection: Binding(
+                        get: {
+                            layout.placement == .bubble
+                                ? layout.corner : layout.corner.isLeft ? .bottomLeft : .bottomRight
+                        }, set: { model.setCameraCorner($0) })
+                ) {
+                    if layout.placement == .bubble {
+                        ForEach(CameraLayout.Corner.allCases, id: \.self) { Text($0.title).tag($0) }
+                    } else {
+                        Text("Left").tag(CameraLayout.Corner.bottomLeft)
+                        Text("Right").tag(CameraLayout.Corner.bottomRight)
+                    }
+                }
+                .accessibilityIdentifier("camera-corner")
+                HStack {
+                    Button("Hide in Selection") { model.hideCameraInSelection() }
+                        .accessibilityIdentifier("camera-hide-selection")
+                    Button("Show in Selection") { model.showCameraInSelection() }
+                        .accessibilityIdentifier("camera-show-selection")
+                }
+                .controlSize(.small)
+                .disabled(model.selection == nil)
+                Text(
+                    model.selection == nil
+                        ? "Select a part of the timeline to hide or show the camera there."
+                        : "Hides or shows the camera over the selected part only."
+                )
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            .disabled(!model.canEditTimeline)
+            .accessibilityIdentifier("camera-controls")
+        }
+    }
+}
+
+/// What the picture sits on: a background from the still editor's presets, padding, corners, shadow and the canvas
+/// shape.
+private struct FrameControls: View {
+    let model: RecordingEditorModel
+    @State private var padding: Double?
+    @State private var corners: Double?
+    @State private var shadow: Double?
+
+    var body: some View {
+        let style = model.edit.frame
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(
+                "Background",
+                isOn: Binding(
+                    get: { style != nil },
+                    set: {
+                        model.setFrame(
+                            $0 ? .standard : nil, change: $0 ? "Added a background" : "Removed the background")
+                    }
+                )
+            )
+            .font(.headline)
+            .accessibilityIdentifier("frame-shown")
+            if let style {
+                // The screenshot editor's own swatches, so a video sits on the same backgrounds as a still.
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(44), spacing: 8), count: 5), spacing: 8) {
+                    ForEach(FrameStyle.backgrounds, id: \.self) { background in
+                        BackgroundSwatch(background: background, selected: background == style.background) {
+                            model.changeFrame("\(background.title) background") { $0.background = background }
+                        }
+                    }
+                }
+                slider("Padding", value: $padding, current: style.padding, in: FrameStyle.paddings, id: "frame-padding")
+                {
+                    value in model.changeFrame("Padding \(Int((value * 100).rounded()))%") { $0.padding = value }
+                }
+                slider(
+                    "Corners", value: $corners, current: style.cornerRadius, in: StillStyle.cornerRadiusRange,
+                    id: "frame-corners"
+                ) {
+                    value in model.changeFrame("Corners \(Int(value.rounded())) pt") { $0.cornerRadius = value }
+                }
+                slider("Shadow", value: $shadow, current: style.shadow, in: StillStyle.shadowRange, id: "frame-shadow")
+                {
+                    value in model.changeFrame("Shadow \(Int((value * 100).rounded()))%") { $0.shadow = value }
+                }
+                Picker(
+                    "Shape",
+                    selection: Binding(
+                        get: { style.aspect },
+                        set: { aspect in
+                            model.changeFrame("Shape \(aspect.title)") { $0.aspect = aspect }
+                        })
+                ) {
+                    ForEach(FrameStyle.aspects, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("frame-aspect")
+            }
+        }
+        .disabled(!model.canEditTimeline)
+        .accessibilityIdentifier("frame-controls")
+    }
+
+    private func slider(
+        _ title: String, value: Binding<Double?>, current: Double, in range: ClosedRange<Double>, id: String,
+        commit: @escaping (Double) -> Void
+    ) -> some View {
+        HStack {
+            Text(title).frame(width: 58, alignment: .leading)
+            Slider(value: Binding(get: { value.wrappedValue ?? current }, set: { value.wrappedValue = $0 }), in: range)
+            {
+                editing in
+                if !editing, let chosen = value.wrappedValue {
+                    commit(chosen)
+                    value.wrappedValue = nil
+                }
+            }
+            .accessibilityIdentifier(id)
+        }
+    }
+}
+
+/// The export's size and frame rate, its progress with Cancel while it runs, and Show Export once it is done.
+private struct ExportControls: View {
+    @Bindable var model: RecordingEditorModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Picker("Size", selection: $model.exportSettings.resolution) {
+                    ForEach(ExportSettings.Resolution.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("export-resolution")
+                Picker("", selection: $model.exportSettings.frameRate) {
+                    ForEach(ExportSettings.frameRates, id: \.self) { Text("\($0) fps").tag(Int?.some($0)) }
+                }
+                .labelsHidden()
+                .frame(width: 90)
+                .accessibilityIdentifier("export-frame-rate")
+            }
+            .disabled(model.exportProgress != nil)
+            Text(sizeText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            if let progress = model.exportProgress {
+                HStack {
+                    ProgressView(value: progress) {
+                        Text("Exporting… \(Int((progress * 100).rounded(.down)))%").monospacedDigit()
+                    }
+                    .accessibilityIdentifier("export-progress")
+                    Button("Cancel") { model.cancelExport() }
+                        .accessibilityIdentifier("export-cancel")
+                }
+            }
+            HStack {
+                if let exported = model.exported {
+                    Button("Show Export") { NSWorkspace.shared.activateFileViewerSelecting([exported]) }
+                        .accessibilityIdentifier("show-export")
+                }
+                Spacer()
+                Button("Export MP4") { Task { await model.export() } }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!model.canExport)
+                    .accessibilityIdentifier("export")
+            }
+        }
+    }
+
+    /// The export's pixel size and frame rate, as it will be written.
+    private var sizeText: String {
+        let video = model.recording.manifest.video
+        let canvas = StudioCanvas(
+            picture: PixelSize(width: video.width, height: video.height), style: model.edit.frame,
+            camera: model.cameraLayout, resolution: model.exportSettings.resolution)
+        let files = model.recording.manifest.audio == nil ? "" : "audio.m4a, "
+        return
+            "\(canvas.size.width) × \(canvas.size.height), \(model.exportSettings.frameRate ?? video.frameRate) fps, with \(files)keyframes.webp and annotations.json"
     }
 }

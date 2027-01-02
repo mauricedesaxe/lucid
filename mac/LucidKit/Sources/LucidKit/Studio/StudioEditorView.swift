@@ -200,13 +200,17 @@ private struct StudioPicture: View {
         }
     }
 
-    /// Where the picture sits in the player, keeping its aspect, as the player layer draws it.
+    /// Where the screen picture sits in the player: the canvas fitted in the view keeping its aspect, as the player
+    /// layer draws it, and the picture's place on it.
     private func fit(in size: CGSize) -> CGRect {
-        let video = model.recording.manifest.video
-        guard video.width > 0, video.height > 0, size.width > 0, size.height > 0 else { return .zero }
-        let scale = min(size.width / Double(video.width), size.height / Double(video.height))
-        let width = Double(video.width) * scale, height = Double(video.height) * scale
-        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
+        let canvas = model.previewCanvas
+        guard canvas.size.width > 0, canvas.size.height > 0, size.width > 0, size.height > 0 else { return .zero }
+        let scale = min(size.width / Double(canvas.size.width), size.height / Double(canvas.size.height))
+        let left = (size.width - Double(canvas.size.width) * scale) / 2
+        let top = (size.height - Double(canvas.size.height) * scale) / 2
+        return CGRect(
+            x: left + canvas.picture.minX * scale, y: top + canvas.picture.minY * scale,
+            width: canvas.picture.width * scale, height: canvas.picture.height * scale)
     }
 }
 
