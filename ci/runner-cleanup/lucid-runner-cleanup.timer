@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily clean of the Lucid runners' own work and temp folders
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Clean the Lucid runners' own work and temp folders
+
+[Service]
+Type=oneshot
+# The runners' own account, so the system itself keeps the cleanup out of files the runners cannot touch.
+User=ghrunner
+# RUNNERS lists the two runner folders, space separated, in /etc/default/lucid-runner-cleanup.
+EnvironmentFile=/etc/default/lucid-runner-cleanup
+ExecStart=/usr/bin/python3 -B /opt/lucid-runner-cleanup/runner_cleanup.py $RUNNERS
+Nice=10
