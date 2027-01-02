@@ -22,6 +22,8 @@ public final class ScreenshotController {
     @ObservationIgnored public let recordings: RecordingController?
     @ObservationIgnored private var editorWindow: NSWindow?
     @ObservationIgnored private var recordingEditorWindow: NSWindow?
+    @ObservationIgnored private var recordingEditor: RecordingEditorModel?
+    @ObservationIgnored private var recordingEditorClose: (any NSObjectProtocol)?
     @ObservationIgnored private let styleStore = StillStyleStore()
 
     public init(
@@ -74,7 +76,8 @@ public final class ScreenshotController {
 
     /// Opens `item` in the still editor, styled with the last style used, replacing any screenshot open there.
     public func openEditor(for item: LibraryItem) {
-        let model = StillEditorModel(item: item, library: library, store: styleStore, wallpaper: StillEditorModel.currentWallpaper())
+        let model = StillEditorModel(
+            item: item, library: library, store: styleStore, wallpaper: StillEditorModel.currentWallpaper())
         let window = editorWindow ?? makeEditorWindow()
         editorWindow = window
         window.title = item.name
@@ -88,7 +91,17 @@ public final class ScreenshotController {
         let window = recordingEditorWindow ?? makeEditorWindow(name: "LucidRecordingEditor")
         recordingEditorWindow = window
         window.title = recording.folder.lastPathComponent
-        window.contentView = NSHostingView(rootView: RecordingEditorView(model: RecordingEditorModel(recording: recording)))
+        recordingEditor?.pause()
+        let model = RecordingEditorModel(recording: recording)
+        recordingEditor = model
+        // The window is kept when closed, so its player would otherwise play on with nothing on screen.
+        recordingEditorClose.map(NotificationCenter.default.removeObserver)
+        recordingEditorClose = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { model.pause() }
+        }
+        window.contentView = NSHostingView(rootView: RecordingEditorView(model: model))
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }

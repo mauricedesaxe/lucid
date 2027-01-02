@@ -13,14 +13,19 @@ public struct TimedMark: Codable, Hashable, Sendable, Identifiable {
     public var end: Double?
     /// Where the recorded picture sat on screen, in global points from the top-left of the main display.
     public var source: SourceRect?
+    /// The studio revision (project.json) shown when the mark was placed or last moved in the studio, 0 before any
+    /// edit; nil for a mark drawn while recording. Its times stay recording time, so every revision shows it where
+    /// the output plays them.
+    public var revision: Int?
 
     public var id: UUID { mark.id }
 
-    public init(mark: StillMark, start: Double, end: Double? = nil, source: SourceRect? = nil) {
+    public init(mark: StillMark, start: Double, end: Double? = nil, source: SourceRect? = nil, revision: Int? = nil) {
         self.mark = mark
         self.start = start
         self.end = end
         self.source = source
+        self.revision = revision
     }
 
     /// True when the mark shows at any moment of `[from, to)`, the span a video frame is on screen.
@@ -30,7 +35,7 @@ public struct TimedMark: Codable, Hashable, Sendable, Identifiable {
         return start < to && shownUntil > from
     }
 
-    enum CodingKeys: String, CodingKey { case start, end, source }
+    enum CodingKeys: String, CodingKey { case start, end, source, revision }
 
     public init(from decoder: Decoder) throws {
         mark = try StillMark(from: decoder)
@@ -38,8 +43,14 @@ public struct TimedMark: Codable, Hashable, Sendable, Identifiable {
         start = try container.decode(RecordingSeconds.self, forKey: .start).value
         end = try container.decodeIfPresent(RecordingSeconds.self, forKey: .end)?.value
         source = try container.decodeIfPresent(SourceRect.self, forKey: .source)
+        revision = try container.decodeIfPresent(Int.self, forKey: .revision)
+        if let revision, revision < 0 {
+            throw DecodingError.dataCorruptedError(
+                forKey: .revision, in: container, debugDescription: "a revision is numbered from 0")
+        }
         if let end, end < start {
-            throw DecodingError.dataCorruptedError(forKey: .end, in: container, debugDescription: "a mark ends before it starts")
+            throw DecodingError.dataCorruptedError(
+                forKey: .end, in: container, debugDescription: "a mark ends before it starts")
         }
     }
 
@@ -49,6 +60,7 @@ public struct TimedMark: Codable, Hashable, Sendable, Identifiable {
         try container.encode(start, forKey: .start)
         try container.encodeIfPresent(end, forKey: .end)
         try container.encodeIfPresent(source, forKey: .source)
+        try container.encodeIfPresent(revision, forKey: .revision)
     }
 }
 
@@ -77,7 +89,8 @@ public struct SourceRect: Codable, Hashable, Sendable {
         width = try container.decode(Double.self, forKey: .width)
         height = try container.decode(Double.self, forKey: .height)
         guard width > 0, height > 0, [x, y, width, height].allSatisfy(\.isFinite) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "a source rectangle has a size"))
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "a source rectangle has a size"))
         }
     }
 
@@ -86,7 +99,8 @@ public struct SourceRect: Codable, Hashable, Sendable {
         let inside = screen.standardized.intersection(rect)
         guard !inside.isNull, inside.width > 0, inside.height > 0 else { return nil }
         return NormalizedRect(
-            x: (inside.minX - x) / width, y: (inside.minY - y) / height, width: inside.width / width, height: inside.height / height)
+            x: (inside.minX - x) / width, y: (inside.minY - y) / height, width: inside.width / width,
+            height: inside.height / height)
     }
 
     /// A point on screen as a fraction of this rectangle, moved inside it.
@@ -102,7 +116,8 @@ struct RecordingSeconds: Decodable {
     init(from decoder: Decoder) throws {
         value = try decoder.singleValueContainer().decode(Double.self)
         guard value.isFinite, value >= 0 else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "\(value) is not a time in the recording"))
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "\(value) is not a time in the recording"))
         }
     }
 }
@@ -143,16 +158,19 @@ public struct RecordingAnnotations: Codable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let schema = try container.decode(String.self, forKey: .schema)
         guard schema == StillAnnotations.schema else {
-            throw DecodingError.dataCorruptedError(forKey: .schema, in: container, debugDescription: "Not a Lucid annotations file: schema is \(schema)")
+            throw DecodingError.dataCorruptedError(
+                forKey: .schema, in: container, debugDescription: "Not a Lucid annotations file: schema is \(schema)")
         }
         version = try container.decode(Int.self, forKey: .version)
         guard version == StillAnnotations.currentVersion else {
-            throw DecodingError.dataCorruptedError(forKey: .version, in: container, debugDescription: "Annotations version \(version) is not supported")
+            throw DecodingError.dataCorruptedError(
+                forKey: .version, in: container, debugDescription: "Annotations version \(version) is not supported")
         }
         video = try container.decode(AnnotatedVideo.self, forKey: .video)
         marks = try container.decode([TimedMark].self, forKey: .marks)
         guard Set(marks.map(\.id)).count == marks.count else {
-            throw DecodingError.dataCorruptedError(forKey: .marks, in: container, debugDescription: "Two marks share an id")
+            throw DecodingError.dataCorruptedError(
+                forKey: .marks, in: container, debugDescription: "Two marks share an id")
         }
     }
 

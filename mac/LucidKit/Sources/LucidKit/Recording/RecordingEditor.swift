@@ -1,10 +1,14 @@
 import AppKit
 import AVFoundation
+import CoreImage
 import Observation
 import SwiftUI
 
-/// A finished recording opened to redact areas and export it: the picture at any moment with its marks burned
-/// in, as the export will show it.
+/// A finished recording opened in the studio: the edited recording playing with its marks burned in, as the export
+/// will show it, a timeline of its tracks, the studio edit with undo and redo, the marks, and Export.
+///
+/// Every edit is saved to project.json as a new revision and every mark to annotations.json; the recording's own
+/// files are never written.
 @MainActor
 @Observable
 public final class RecordingEditorModel {
@@ -12,89 +16,302 @@ public final class RecordingEditorModel {
     public private(set) var annotations: RecordingAnnotations?
     /// Set when annotations.json is there but cannot be read; redacting and export are then off.
     public private(set) var marksError: String?
-    /// Seconds into the recording the picture shows.
-    public var time: Double = 0
-    public private(set) var frame: CGImage?
+    /// The studio edits; nil only when project.json is there but cannot be read.
+    public private(set) var project: StudioProject?
+    /// Set when project.json is there but cannot be read; editing and export are then off.
+    public private(set) var projectError: String?
+    /// Where the current edit puts each recording moment in the output.
+    public private(set) var map: StudioTimeMap
+    /// Seconds into the output the player shows.
+    public private(set) var outputTime: Double = 0
+    public private(set) var isPlaying = false
+    /// A span of recording time picked on the timeline, to cut or speed up.
+    public var selection: TimeSpan?
     public var maskStyle = MaskStyle.solid
     public private(set) var exportProgress: Double?
     public private(set) var exported: URL?
     public private(set) var message: String?
+    /// Set while the last change to the marks could not be saved.
+    public private(set) var unsaved = false
+    /// Set while the last edit could not be saved to project.json.
+    public private(set) var projectUnsaved = false
 
-    @ObservationIgnored private let generator: AVAssetImageGenerator
-    @ObservationIgnored private var frameTask: Task<Void, Never>?
-    @ObservationIgnored private var frameLength = 1.0 / 30
+    public let player = AVPlayer()
+    /// The camera's video: camera.mp4 beside the screen, or the recording's own video when it is camera-only.
+    public var cameraFile: URL? {
+        isCameraOnly ? recording.video : recording.manifest.camera.map { recording.folder.appending(path: $0.file) }
+    }
+    /// The screen's video; nil for a camera-only recording.
+    public var screenFile: URL? { isCameraOnly ? nil : recording.video }
+    public var isCameraOnly: Bool { recording.manifest.target.kind == .camera }
+
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var itemTask: Task<Void, Never>?
     /// The latest keyframes rewrite; each waits for the one before, so the last to finish reads the newest marks.
     @ObservationIgnored private var keyframesTask: Task<Void, Never>?
 
     public init(recording: LibraryRecording) {
         self.recording = recording
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: recording.video))
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        generator.maximumSize = CGSize(width: 1920, height: 1920)
-        self.generator = generator
+        map = StudioTimeMap(edit: .none, duration: recording.manifest.duration)
         let export = recording.folder.appending(path: RecordingExporter.exportFile)
         exported = FileManager.default.fileExists(atPath: export.path) ? export : nil
         load()
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) {
+            [weak self] time in
+            MainActor.assumeIsolated { self?.playerMoved(to: time) }
+        }
     }
 
     public var duration: Double { recording.manifest.duration }
+    public var edit: StudioEdit { project?.edit ?? .none }
+    /// The recording moment the player shows.
+    public var sourceTime: Double { map.source(at: outputTime) }
     public var canRedact: Bool { marksError == nil }
-    /// Marks stay as they are while an export runs, since it reads them once when it starts.
+    /// Marks and edits stay as they are while an export runs, since it reads them once when it starts.
     public var canEditMarks: Bool { canRedact && exportProgress == nil }
-    /// Off until the marks shown are saved, since the export reads them from annotations.json.
-    public var canExport: Bool { canRedact && exportProgress == nil && !unsaved }
-    /// Set while the last change to the marks could not be saved.
-    public private(set) var unsaved = false
+    public var canEditTimeline: Bool { project != nil && exportProgress == nil }
+    public var canUndo: Bool { canEditTimeline && project?.canUndo == true }
+    public var canRedo: Bool { canEditTimeline && project?.canRedo == true }
+    /// Off until the marks and edits shown are saved, since the export reads them from annotations.json and
+    /// project.json.
+    public var canExport: Bool { canRedact && project != nil && exportProgress == nil && !unsaved && !projectUnsaved }
     public var marks: [TimedMark] { annotations?.marks ?? [] }
 
     private func load() {
         do {
-            annotations = try RecordingAnnotations.read(in: recording.folder)
-                ?? RecordingAnnotations(video: AnnotatedVideo(
-                    name: recording.manifest.video.file, width: recording.manifest.video.width, height: recording.manifest.video.height))
+            annotations =
+                try RecordingAnnotations.read(in: recording.folder)
+                ?? RecordingAnnotations(
+                    video: AnnotatedVideo(
+                        name: recording.manifest.video.file, width: recording.manifest.video.width,
+                        height: recording.manifest.video.height))
         } catch {
-            marksError = "Lucid cannot read this recording's marks, so redacting and export are off. annotations.json is left as it is. \(error.localizedDescription)"
+            marksError =
+                "Lucid cannot read this recording's marks, so redacting and export are off. annotations.json is left as it is. \(error.localizedDescription)"
         }
-        Task {
-            frameLength = await RecordingPackager.frameDuration(of: AVURLAsset(url: recording.video))
-            refreshFrame()
+        do {
+            let project =
+                try StudioProject.read(in: recording.folder)
+                ?? StudioProject(video: recording.manifest.video.file, made: recording.manifest.createdAt)
+            try project.checkLengths(duration: duration)
+            self.project = project
+        } catch {
+            projectError =
+                "Lucid cannot read this recording's edits, so editing and export are off. project.json is left as it is. \(error.localizedDescription)"
+        }
+        map = StudioTimeMap(edit: edit, duration: duration)
+        rebuildPlayer(keeping: 0)
+    }
+
+    // MARK: Playback
+
+    /// Stops playback, as when the studio window closes.
+    public func pause() {
+        player.pause()
+        isPlaying = false
+    }
+
+    public func togglePlay() {
+        if isPlaying {
+            player.pause()
+        } else {
+            if outputTime >= map.outputDuration - 0.01 { seek(output: 0) }
+            player.play()
+        }
+        isPlaying.toggle()
+    }
+
+    /// Shows output time `output`.
+    public func seek(output: Double) {
+        outputTime = min(max(0, output), map.outputDuration)
+        player.seek(to: StudioComposition.time(outputTime), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// Shows recording moment `source`, or the next moment the output plays when it was trimmed or cut.
+    public func seek(source: Double) {
+        seek(output: nextOutput(atOrAfter: source))
+    }
+
+    /// Moves the player by `seconds` of output.
+    public func step(by seconds: Double) { seek(output: outputTime + seconds) }
+
+    private func nextOutput(atOrAfter source: Double) -> Double {
+        if let output = map.output(at: source) { return output }
+        return map.segments.first { $0.source.start >= source }?.outputStart ?? map.outputDuration
+    }
+
+    private func playerMoved(to time: CMTime) {
+        guard time.isNumeric else { return }
+        outputTime = min(time.seconds, map.outputDuration)
+        if isPlaying, player.rate == 0 { isPlaying = false }
+    }
+
+    /// Plays the current edit with the marks burned in, at the recording moment `source` or the next one kept.
+    private func rebuildPlayer(keeping source: Double) {
+        itemTask?.cancel()
+        let map = map
+        let output = nextOutput(atOrAfter: source)
+        let marks = annotations.map(map.mapped)
+        let url = recording.video
+        itemTask = Task {
+            guard let parts = try? await Self.playback(of: url, map: map, marks: marks), !Task.isCancelled else {
+                return
+            }
+            let item = AVPlayerItem(asset: parts.composition)
+            item.videoComposition = parts.video
+            player.replaceCurrentItem(with: item)
+            seek(output: output)
+            if isPlaying { player.play() }
         }
     }
 
-    /// Draws the picture at `time` again with the marks shown then.
-    public func refreshFrame() {
-        frameTask?.cancel()
-        let time = min(max(0, time), duration)
-        let annotations = annotations
-        let canShow = marksError == nil
-        let generator = generator
-        let frameLength = frameLength
-        frameTask = Task {
-            guard canShow,
-                let (image, actual) = try? await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)),
-                !Task.isCancelled
-            else { return }
-            let marks = annotations?.marks(atStill: time, frameAt: actual.seconds, frameLength: frameLength) ?? []
-            frame = StillMarkRenderer.burn(marks, into: image)?.image
+    /// What a player item of the edit needs: the composition, built once and not changed after.
+    struct Playback: @unchecked Sendable {
+        let composition: AVComposition
+        let video: AVVideoComposition
+    }
+
+    /// The edit of the recording at `url`, with the marks shown at each output time burned into the picture, as the
+    /// export does.
+    nonisolated static func playback(of url: URL, map: StudioTimeMap, marks: RecordingAnnotations?) async throws
+        -> Playback
+    {
+        let composition = try await StudioComposition.make(from: AVURLAsset(url: url), map: map)
+        let context = CIContext()
+        let video = try await AVMutableVideoComposition.videoComposition(with: composition) { request in
+            let time = request.compositionTime.seconds
+            let shown = marks?.marks(from: time, to: time) ?? []
+            let source = request.sourceImage
+            guard !shown.isEmpty, let image = context.createCGImage(source, from: source.extent),
+                let burned = StillMarkRenderer.burn(shown, into: image)
+            else { return request.finish(with: source, context: nil) }
+            request.finish(with: CIImage(cgImage: burned.image), context: nil)
+        }
+        video.frameDuration = CMTime(value: 1, timescale: 30)
+        return Playback(composition: composition, video: video)
+    }
+
+    // MARK: Edits
+
+    /// Starts the output at the player's recording moment.
+    public func trimStartHere() {
+        apply(
+            edit.trimmingStart(to: sourceTime, duration: duration),
+            change: "Trimmed the start to \(Self.stamp(sourceTime))")
+    }
+
+    /// Ends the output at the player's recording moment.
+    public func trimEndHere() {
+        apply(
+            edit.trimmingEnd(to: sourceTime, duration: duration), change: "Trimmed the end to \(Self.stamp(sourceTime))"
+        )
+    }
+
+    public func setTrim(start: Double) {
+        apply(edit.trimmingStart(to: start, duration: duration), change: "Trimmed the start to \(Self.stamp(start))")
+    }
+
+    public func setTrim(end: Double) {
+        apply(edit.trimmingEnd(to: end, duration: duration), change: "Trimmed the end to \(Self.stamp(end))")
+    }
+
+    /// Removes the selected span.
+    public func cutSelection() {
+        guard let span = selection, span.length > 0 else { return }
+        if apply(
+            edit.cutting(span, duration: duration), change: "Cut \(Self.stamp(span.start))–\(Self.stamp(span.end))")
+        {
+            selection = nil
         }
     }
+
+    /// Plays the selected span `rate` times faster.
+    public func speedSelection(_ rate: Double) {
+        guard let span = selection, span.length > 0 else { return }
+        apply(
+            edit.speeding(span, rate: rate, duration: duration),
+            change: "Sped up \(Self.stamp(span.start))–\(Self.stamp(span.end)) \(Self.rateText(rate))")
+    }
+
+    public func restoreCut(at index: Int) {
+        guard let cut = edit.cuts[safe: index] else { return }
+        apply(edit.restoringCut(at: index), change: "Put back \(Self.stamp(cut.start))–\(Self.stamp(cut.end))")
+    }
+
+    public func restoreSpeed(at index: Int) {
+        guard let speed = edit.speeds[safe: index] else { return }
+        apply(
+            edit.restoringSpeed(at: index),
+            change: "Normal speed \(Self.stamp(speed.span.start))–\(Self.stamp(speed.span.end))")
+    }
+
+    public func undo() {
+        guard canUndo else { return }
+        changeProject { $0.undo() }
+    }
+
+    public func redo() {
+        guard canRedo else { return }
+        changeProject { $0.redo() }
+    }
+
+    /// Makes `edit` a new revision; false, with a message, when the edit would leave almost nothing.
+    @discardableResult
+    private func apply(_ edit: StudioEdit?, change: String) -> Bool {
+        guard canEditTimeline else { return false }
+        guard let edit else {
+            message =
+                "That would leave less than \(Self.stamp(StudioEdit.shortestOutput)) of the recording, so Lucid kept the edit as it was."
+            return false
+        }
+        changeProject { $0.commit(edit, change: change) }
+        return true
+    }
+
+    /// Changes the project, saves it, removes an export of an earlier edit and plays the new edit from the same
+    /// recording moment.
+    private func changeProject(_ change: (inout StudioProject) -> Void) {
+        guard var project else { return }
+        let before = project.current
+        let source = sourceTime
+        change(&project)
+        guard project != self.project else { return }
+        self.project = project
+        message = nil
+        do {
+            try project.write(in: recording.folder)
+            projectUnsaved = false
+        } catch {
+            projectUnsaved = true
+            message =
+                "Lucid could not save the edit, so export is off until a change saves: \(error.localizedDescription)"
+        }
+        if project.current != before {
+            RecordingExporter.removeExport(in: recording.folder)
+            exported = nil
+        }
+        map = StudioTimeMap(edit: project.edit, duration: duration)
+        rebuildPlayer(keeping: source)
+    }
+
+    // MARK: Marks
 
     /// Adds a mask over `rect`, in fractions of the picture, hiding it for the whole recording.
     public func addMask(_ rect: NormalizedRect) {
         guard canEditMarks, rect.width > 0.002, rect.height > 0.002 else { return }
         let mark = StillMark(shape: .mask(rect, maskStyle), color: RGBA(hex: 0x1C1C1E))
-        annotations?.marks.append(TimedMark(mark: mark, start: 0))
+        annotations?.marks.append(TimedMark(mark: mark, start: 0, revision: project?.current))
         saved()
     }
 
-    /// Changes when a mark shows: from `start` to `end` seconds, or to the end of the recording when `end` is nil.
+    /// Changes when a mark shows: from `start` to `end` seconds of recording time, or to the end of the recording
+    /// when `end` is nil.
     public func setRange(of id: UUID, start: Double, end: Double?) {
         guard canEditMarks, let index = annotations?.marks.firstIndex(where: { $0.id == id }) else { return }
         let start = min(max(0, start), duration)
         annotations?.marks[index].start = start
         annotations?.marks[index].end = end.map { max(start, min($0, duration)) }
+        annotations?.marks[index].revision = project?.current
         saved()
     }
 
@@ -116,20 +333,25 @@ public final class RecordingEditorModel {
             message = nil
         } catch {
             unsaved = true
-            message = "Lucid could not save the marks, so export is off until a change saves: \(error.localizedDescription)"
+            message =
+                "Lucid could not save the marks, so export is off until a change saves: \(error.localizedDescription)"
         }
-        refreshFrame()
+        rebuildPlayer(keeping: sourceTime)
         let folder = recording.folder
         let previous = keyframesTask
         keyframesTask = Task {
             await previous?.value
             let manifest = try? await RecordingPackager.rewriteKeyframes(in: folder)
-            if let missing = manifest?.missing.first(where: { $0.hasPrefix(RecordingPackager.keyframesFile) }) { message = missing }
+            if let missing = manifest?.missing.first(where: { $0.hasPrefix(RecordingPackager.keyframesFile) }) {
+                message = missing
+            }
         }
     }
 
     public func export() async {
         guard canExport else { return }
+        player.pause()
+        isPlaying = false
         exportProgress = 0
         message = nil
         do {
@@ -144,159 +366,20 @@ public final class RecordingEditorModel {
         }
         exportProgress = nil
     }
-}
 
-/// The recording editor: the picture with a scrubber, drag to hide an area, the marks with when they show, and
-/// Export.
-public struct RecordingEditorView: View {
-    @Bindable var model: RecordingEditorModel
-    @State private var dragStart: CGPoint?
-    @State private var dragRect: CGRect?
-
-    public init(model: RecordingEditorModel) {
-        self.model = model
+    /// Seconds as `m:ss.cc`, as the timeline shows them.
+    static func stamp(_ seconds: Double) -> String {
+        let hundredths = Int((max(0, seconds) * 100).rounded())
+        return String(format: "%d:%02d.%02d", hundredths / 6000, hundredths / 100 % 60, hundredths % 100)
     }
 
-    public var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 10) {
-                picture
-                HStack {
-                    Text(RecordingControlsView.clock(model.time)).monospacedDigit()
-                    Slider(value: $model.time, in: 0...max(model.duration, 0.01))
-                        .onChange(of: model.time) { model.refreshFrame() }
-                        .accessibilityIdentifier("scrubber")
-                    Text(RecordingControlsView.clock(model.duration)).monospacedDigit().foregroundStyle(.secondary)
-                }
-            }
-            .padding()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            sidebar.frame(width: 300)
-        }
-        .frame(minWidth: 900, minHeight: 520)
-    }
-
-    private var picture: some View {
-        GeometryReader { geometry in
-            let fitted = fit(in: geometry.size)
-            ZStack(alignment: .topLeading) {
-                Color.black.opacity(0.85)
-                if let frame = model.frame {
-                    Image(decorative: frame, scale: 1)
-                        .resizable()
-                        .frame(width: fitted.width, height: fitted.height)
-                        .offset(x: fitted.minX, y: fitted.minY)
-                }
-                if let dragRect {
-                    Rectangle()
-                        .fill(Color.black.opacity(0.6))
-                        .overlay(Rectangle().stroke(Color.white, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                        .frame(width: dragRect.width, height: dragRect.height)
-                        .offset(x: dragRect.minX, y: dragRect.minY)
-                }
-            }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 2)
-                    .onChanged { value in
-                        guard model.canEditMarks else { return }
-                        let start = dragStart ?? value.startLocation
-                        dragStart = start
-                        dragRect = CGRect(corner: start, value.location).intersection(fitted)
-                    }
-                    .onEnded { _ in
-                        if let rect = dragRect, fitted.width > 0, fitted.height > 0 {
-                            model.addMask(NormalizedRect(
-                                x: (rect.minX - fitted.minX) / fitted.width, y: (rect.minY - fitted.minY) / fitted.height,
-                                width: rect.width / fitted.width, height: rect.height / fitted.height))
-                        }
-                        dragStart = nil
-                        dragRect = nil
-                    }
-            )
-            .accessibilityIdentifier("recording-picture")
-        }
-    }
-
-    /// Where the picture sits in the preview, keeping its aspect.
-    private func fit(in size: CGSize) -> CGRect {
-        let video = model.recording.manifest.video
-        guard video.width > 0, video.height > 0, size.width > 0, size.height > 0 else { return .zero }
-        let scale = min(size.width / Double(video.width), size.height / Double(video.height))
-        let width = Double(video.width) * scale, height = Double(video.height) * scale
-        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
-    }
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let error = model.marksError {
-                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("Drag over the picture to hide an area on every frame of the export and its keyframes.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Picker("Mask", selection: $model.maskStyle) {
-                    Text("Solid").tag(MaskStyle.solid)
-                    Text("Pixelate").tag(MaskStyle.pixelate)
-                }
-                .pickerStyle(.segmented)
-            }
-            List {
-                ForEach(model.marks) { timed in MarkRangeRow(model: model, timed: timed) }
-            }
-            .listStyle(.inset)
-            if let message = model.message {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let progress = model.exportProgress {
-                ProgressView(value: progress) { Text("Exporting…") }
-            }
-            HStack {
-                if let exported = model.exported {
-                    Button("Show Export") { NSWorkspace.shared.activateFileViewerSelecting([exported]) }
-                }
-                Spacer()
-                Button("Export MP4") { Task { await model.export() } }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!model.canExport)
-            }
-        }
-        .padding()
+    static func rateText(_ rate: Double) -> String {
+        rate == rate.rounded() ? "\(Int(rate))×" : String(format: "%.1f×", rate)
     }
 }
 
-/// One mark: what it is, when it shows, and buttons to move its start or end to the scrubber or delete it.
-private struct MarkRangeRow: View {
-    let model: RecordingEditorModel
-    let timed: TimedMark
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(MarkTool.title(for: timed.mark)).font(.headline)
-                Spacer()
-                Button(role: .destructive) { model.delete(timed.id) } label: { Image(systemName: "trash") }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Delete")
-            }
-            Text(range).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-            HStack {
-                Button("Start here") { model.setRange(of: timed.id, start: model.time, end: timed.end) }
-                Button("End here") { model.setRange(of: timed.id, start: min(timed.start, model.time), end: model.time) }
-                Button("Whole") { model.setRange(of: timed.id, start: 0, end: nil) }
-            }
-            .controlSize(.small)
-            .disabled(!model.canEditMarks)
-        }
-        .padding(.vertical, 2)
-    }
-
-    private var range: String {
-        let from = String(format: "%.2f s", timed.start)
-        let to = timed.end.map { String(format: "%.2f s", $0) } ?? "the end"
-        return timed.start == 0 && timed.end == nil ? "Whole recording" : "From \(from) to \(to)"
-    }
+extension Array {
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }
 
 extension CGRect {

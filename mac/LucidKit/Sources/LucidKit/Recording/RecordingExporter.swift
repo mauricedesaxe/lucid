@@ -4,8 +4,10 @@ import CoreVideo
 import Foundation
 
 /// Writes `export.mp4`, the recording meant for sharing: every frame of recording.mp4 with the masks shown at its
-/// time burned in first and the other marks drawn over them, and the sound copied as it is. recording.mp4 stays
-/// the untouched original on this Mac.
+/// time burned in first and the other marks drawn over them, and the sound copied as it is. When the recording has
+/// a studio edit (project.json), the export plays that edit: trimmed and cut parts left out, sped-up sections
+/// faster, and each mark shown wherever the output plays a moment it shows at. recording.mp4 stays the untouched
+/// original on this Mac.
 public enum RecordingExporter {
     public static let exportFile = "export.mp4"
     /// Where the export is written until it is complete, so a failed or stopped export leaves no export.mp4.
@@ -13,6 +15,7 @@ public enum RecordingExporter {
 
     public enum Failure: Error, Equatable, LocalizedError {
         case marksUnreadable(String)
+        case projectUnreadable(String)
         case noVideo
         case cannotDraw
         case reader(String)
@@ -20,7 +23,10 @@ public enum RecordingExporter {
 
         public var errorDescription: String? {
             switch self {
-            case .marksUnreadable(let reason): "Lucid cannot read this recording's marks, so it will not export it: \(reason)"
+            case .marksUnreadable(let reason):
+                "Lucid cannot read this recording's marks, so it will not export it: \(reason)"
+            case .projectUnreadable(let reason):
+                "Lucid cannot read this recording's edits, so it will not export it: \(reason)"
             case .noVideo: "The recording has no video to export."
             case .cannotDraw: "Lucid could not draw the marks on a frame, so it stopped the export."
             case .reader(let reason): "Lucid could not read the recording: \(reason)"
@@ -38,19 +44,44 @@ public enum RecordingExporter {
         }
     }
 
+    /// The studio edit saved in `folder` for a recording `duration` seconds long, or nil when it has no
+    /// project.json; throws when the file cannot be read or leaves almost nothing of the recording.
+    static func edit(in folder: URL, duration: Double) throws -> StudioEdit? {
+        do {
+            let project = try StudioProject.read(in: folder)
+            try project?.checkLengths(duration: duration)
+            return project?.edit
+        } catch {
+            throw Failure.projectUnreadable(error.localizedDescription)
+        }
+    }
+
     /// Exports the recording in `folder` to `export.mp4` beside it and returns its URL. `progress` hears the share
     /// of the recording written so far, from 0 to 1, from a background queue.
     @discardableResult
-    public static func export(folder: URL, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> URL {
+    public static func export(folder: URL, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws
+        -> URL
+    {
         let annotations = try marks(in: folder)
+        let source = AVURLAsset(url: folder.appending(path: RecordingPackager.videoFile))
+        let duration = try await length(of: source)
+        let edit = try edit(in: folder, duration: duration) ?? .none
         let partial = folder.appending(path: partialFile)
         let output = folder.appending(path: exportFile)
         try? FileManager.default.removeItem(at: partial)
         do {
-            try await ExportJob(
-                source: folder.appending(path: RecordingPackager.videoFile), destination: partial,
-                annotations: annotations, progress: progress
-            ).run()
+            if edit == .none {
+                try await ExportJob(
+                    asset: source, destination: partial, annotations: annotations, decodesSound: false,
+                    progress: progress
+                ).run()
+            } else {
+                let map = StudioTimeMap(edit: edit, duration: duration)
+                try await ExportJob(
+                    asset: try await StudioComposition.make(from: source, map: map), destination: partial,
+                    annotations: annotations.map(map.mapped), decodesSound: true, progress: progress
+                ).run()
+            }
             try? FileManager.default.removeItem(at: output)
             try FileManager.default.moveItem(at: partial, to: output)
         } catch {
@@ -58,6 +89,13 @@ public enum RecordingExporter {
             throw error
         }
         return output
+    }
+
+    /// Seconds from the start of `asset` to the end of its picture or sound, whichever is later.
+    static func length(of asset: AVAsset) async throws -> Double {
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw Failure.noVideo }
+        let range = try await track.load(.timeRange)
+        return max(range.end, try await asset.load(.duration)).seconds
     }
 
     /// Removes an export made before the marks changed, so no file meant for sharing misses a newer mask.
@@ -84,12 +122,16 @@ public enum RecordingExporter {
     /// `seconds` on a `scale` grid, rounded down or up as the time comparisons of the marks see it.
     private static func tick(_ seconds: Double, scale: CMTimeScale, up: Bool) -> CMTime {
         var value = CMTimeValue((seconds * Double(scale)).rounded())
-        while up ? Double(value) / Double(scale) < seconds : Double(value) / Double(scale) > seconds { value += up ? 1 : -1 }
+        while up ? Double(value) / Double(scale) < seconds : Double(value) / Double(scale) > seconds {
+            value += up ? 1 : -1
+        }
         return CMTime(value: value, timescale: scale)
     }
 
     /// One video frame with the marks shown during `[from, to)` burned in; the frame as it is when none show.
-    static func render(_ frame: CVPixelBuffer, annotations: RecordingAnnotations?, from: Double, to: Double, pool: CVPixelBufferPool?) throws
+    static func render(
+        _ frame: CVPixelBuffer, annotations: RecordingAnnotations?, from: Double, to: Double, pool: CVPixelBufferPool?
+    ) throws
         -> CVPixelBuffer
     {
         let marks = annotations?.marks(from: from, to: to) ?? []
@@ -106,7 +148,8 @@ public enum RecordingExporter {
         defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
         guard CVPixelBufferGetPixelFormatType(frame) == kCVPixelFormatType_32BGRA,
             let context = CGContext(
-                data: CVPixelBufferGetBaseAddress(frame), width: CVPixelBufferGetWidth(frame), height: CVPixelBufferGetHeight(frame),
+                data: CVPixelBufferGetBaseAddress(frame), width: CVPixelBufferGetWidth(frame),
+                height: CVPixelBufferGetHeight(frame),
                 bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(frame), space: StillRenderer.colorSpace,
                 bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
         else { return nil }
@@ -119,34 +162,102 @@ public enum RecordingExporter {
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else { return nil }
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        guard let context = CGContext(
-            data: CVPixelBufferGetBaseAddress(buffer), width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer),
-            bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: StillRenderer.colorSpace,
-            bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        guard
+            let context = CGContext(
+                data: CVPixelBufferGetBaseAddress(buffer), width: CVPixelBufferGetWidth(buffer),
+                height: CVPixelBufferGetHeight(buffer),
+                bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: StillRenderer.colorSpace,
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
         else { return nil }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer)))
+        context.draw(
+            image, in: CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer)))
         return buffer
     }
 }
 
-/// One export: reads recording.mp4, renders each frame once the next frame's time says how long it shows, and
-/// writes the frames and the untouched sound to a fast-start MP4.
+/// One export: reads the recording, renders each frame once the next frame's time says how long it shows, and
+/// writes the frames and the sound to a fast-start MP4. The sound is copied as it is, or decoded and encoded again
+/// when `decodesSound` is set, as an edit's sped-up sections and joins need.
 private final class ExportJob: @unchecked Sendable {
-    let source: URL
+    let asset: AVAsset
     let destination: URL
     let annotations: RecordingAnnotations?
+    let decodesSound: Bool
     let progress: @Sendable (Double) -> Void
 
-    init(source: URL, destination: URL, annotations: RecordingAnnotations?, progress: @escaping @Sendable (Double) -> Void) {
-        self.source = source
+    init(
+        asset: AVAsset, destination: URL, annotations: RecordingAnnotations?, decodesSound: Bool,
+        progress: @escaping @Sendable (Double) -> Void
+    ) {
+        self.asset = asset
         self.destination = destination
         self.annotations = annotations
+        self.decodesSound = decodesSound
         self.progress = progress
+    }
+
+    /// An H.264 input of this size and frame rate, tagged as Rec. 709.
+    private static func videoInput(width: Int, height: Int, fps: Int) -> AVAssetWriterInput {
+        AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height,
+                AVVideoColorPropertiesKey: [
+                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                    AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+                ],
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: Int(Double(width * height) * Double(fps) * 0.08),
+                    AVVideoExpectedSourceFrameRateKey: fps,
+                    AVVideoMaxKeyFrameIntervalKey: fps * 2,
+                    AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                ],
+            ])
+    }
+
+    /// A reader output and writer input for each sound track: passed through as they are, or decoded and encoded
+    /// again when the composition changes the sound's timing.
+    private func audioLanes(_ tracks: [AVAssetTrack], reader: AVAssetReader, writer: AVAssetWriter) async throws
+        -> [(AVAssetReaderTrackOutput, AVAssetWriterInput)]
+    {
+        var audio: [(AVAssetReaderTrackOutput, AVAssetWriterInput)] = []
+        for audioTrack in tracks {
+            let hint = try await audioTrack.load(.formatDescriptions).first
+            let out: AVAssetReaderTrackOutput
+            let input: AVAssetWriterInput
+            if decodesSound {
+                let format = hint.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }
+                let rate = format.map { $0.mSampleRate } ?? 48_000
+                let channels = min(2, max(1, Int(format?.mChannelsPerFrame ?? 2)))
+                out = AVAssetReaderTrackOutput(
+                    track: audioTrack,
+                    outputSettings: [
+                        AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels,
+                    ])
+                // Sped-up speech keeps its pitch.
+                out.audioTimePitchAlgorithm = .spectral
+                input = AVAssetWriterInput(
+                    mediaType: .audio,
+                    outputSettings: [
+                        AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels,
+                    ])
+            } else {
+                out = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+                input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: hint)
+            }
+            reader.add(out)
+            writer.add(input)
+            audio.append((out, input))
+        }
+        return audio
     }
 
     func run() async throws {
         typealias Failure = RecordingExporter.Failure
-        let asset = AVURLAsset(url: source)
+        let asset = asset
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw Failure.noVideo }
         let (size, frameRate, range) = try await track.load(.naturalSize, .nominalFrameRate, .timeRange)
         let duration = try await asset.load(.duration)
@@ -155,56 +266,42 @@ private final class ExportJob: @unchecked Sendable {
 
         let reader: AVAssetReader
         do { reader = try AVAssetReader(asset: asset) } catch { throw Failure.reader(error.localizedDescription) }
-        let videoOut = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-        ])
+        let videoOut = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ])
         videoOut.alwaysCopiesSampleData = false
         reader.add(videoOut)
 
         let writer: AVAssetWriter
-        do { writer = try AVAssetWriter(outputURL: destination, fileType: .mp4) } catch { throw Failure.writer(error.localizedDescription) }
+        do { writer = try AVAssetWriter(outputURL: destination, fileType: .mp4) } catch {
+            throw Failure.writer(error.localizedDescription)
+        }
         writer.shouldOptimizeForNetworkUse = true
         let width = Int(size.width), height = Int(size.height)
         let fps = max(1, Int(frameRate.rounded()))
-        let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-            AVVideoColorPropertiesKey: [
-                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
-            ],
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: Int(Double(width * height) * Double(fps) * 0.08),
-                AVVideoExpectedSourceFrameRateKey: fps,
-                AVVideoMaxKeyFrameIntervalKey: fps * 2,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-            ],
-        ])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoIn, sourcePixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: width,
-            kCVPixelBufferHeightKey as String: height,
-        ])
+        let videoIn = Self.videoInput(width: width, height: height, fps: fps)
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoIn,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+            ])
         writer.add(videoIn)
 
-        var audio: [(AVAssetReaderTrackOutput, AVAssetWriterInput)] = []
-        for audioTrack in audioTracks {
-            let out = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
-            reader.add(out)
-            let hint = try await audioTrack.load(.formatDescriptions).first
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: hint)
-            writer.add(input)
-            audio.append((out, input))
-        }
+        let audio = try await audioLanes(audioTracks, reader: reader, writer: writer)
 
         guard reader.startReading() else { throw Failure.reader(reader.error?.localizedDescription ?? "cannot start") }
         guard writer.startWriting() else { throw Failure.writer(writer.error?.localizedDescription ?? "cannot start") }
         writer.startSession(atSourceTime: .zero)
 
-        let video = VideoLane(output: videoOut, input: videoIn, adaptor: adaptor, annotations: annotations, end: end, progress: progress)
-        let sounds = audio.enumerated().map { index, lane in AudioLane(output: lane.0, input: lane.1, label: "audio\(index)") }
+        let video = VideoLane(
+            output: videoOut, input: videoIn, adaptor: adaptor, annotations: annotations, end: end, progress: progress)
+        let sounds = audio.enumerated().map { index, lane in
+            AudioLane(output: lane.0, input: lane.1, label: "audio\(index)")
+        }
         do {
             // When one lane fails, the group stops the others and waits for them before the writer is cancelled.
             try await withThrowingTaskGroup(of: Void.self) { group in
@@ -226,137 +323,9 @@ private final class ExportJob: @unchecked Sendable {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             writer.finishWriting { done.resume() }
         }
-        guard writer.status == .completed else { throw Failure.writer(writer.error?.localizedDescription ?? "did not finish") }
+        guard writer.status == .completed else {
+            throw Failure.writer(writer.error?.localizedDescription ?? "did not finish")
+        }
         progress(1)
-    }
-}
-
-/// Feeds one writer input as it asks, on its own queue, until the lane has nothing more, fails or is stopped.
-private class ExportLane: @unchecked Sendable {
-    let input: AVAssetWriterInput
-    let queue: DispatchQueue
-    /// Set once the lane has ended; touched only on `queue`, like `continuation`.
-    private var finished = false
-    private var continuation: CheckedContinuation<Void, any Error>?
-
-    init(input: AVAssetWriterInput, label: String) {
-        self.input = input
-        queue = DispatchQueue(label: "io.github.mauricedesaxe.Lucid.export.\(label)")
-    }
-
-    /// Writes what the input takes now; true once there is nothing more to write.
-    func fill() throws -> Bool { true }
-
-    /// Returns when the lane has written everything, throws when it fails, and stops when its task is cancelled,
-    /// as the export's other lanes are when one fails.
-    func pump() async throws {
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                queue.async { [self] in
-                    guard !finished else { return continuation.resume(throwing: CancellationError()) }
-                    self.continuation = continuation
-                    input.requestMediaDataWhenReady(on: queue) { [self] in
-                        guard !finished else { return }
-                        do {
-                            if try fill() { end(nil) }
-                        } catch {
-                            end(error)
-                        }
-                    }
-                }
-            }
-        } onCancel: {
-            queue.async { [self] in end(CancellationError()) }
-        }
-    }
-
-    /// Ends the lane once; on `queue`.
-    private func end(_ error: (any Error)?) {
-        guard !finished else { return }
-        finished = true
-        input.markAsFinished()
-        if let error { continuation?.resume(throwing: error) } else { continuation?.resume() }
-        continuation = nil
-    }
-}
-
-/// Feeds rendered frames to the writer as it asks for them.
-private final class VideoLane: ExportLane, @unchecked Sendable {
-    let output: AVAssetReaderTrackOutput
-    let adaptor: AVAssetWriterInputPixelBufferAdaptor
-    let annotations: RecordingAnnotations?
-    let end: Double
-    let progress: @Sendable (Double) -> Void
-    /// The frame read last, written once the next one's time is known.
-    var pending: CMSampleBuffer?
-    /// Copies of the last frame still to write: when each starts and the span whose marks it shows.
-    var queued: [(sample: CMSampleBuffer, time: CMTime, from: Double, to: Double)] = []
-    /// Set once the reader has no more frames.
-    var readAll = false
-
-    init(
-        output: AVAssetReaderTrackOutput, input: AVAssetWriterInput, adaptor: AVAssetWriterInputPixelBufferAdaptor,
-        annotations: RecordingAnnotations?, end: Double, progress: @escaping @Sendable (Double) -> Void
-    ) {
-        self.output = output
-        self.adaptor = adaptor
-        self.annotations = annotations
-        self.end = end
-        self.progress = progress
-        super.init(input: input, label: "video")
-    }
-
-    override func fill() throws -> Bool {
-        while input.isReadyForMoreMediaData {
-            if !queued.isEmpty {
-                try write(queued.removeFirst())
-                continue
-            }
-            if readAll { return true }
-            let next = output.copyNextSampleBuffer()
-            if let frame = pending {
-                queue(frame, until: next?.presentationTimeStamp.seconds ?? end)
-            }
-            pending = next
-            if next == nil { readAll = true }
-        }
-        return false
-    }
-
-    private func queue(_ sample: CMSampleBuffer, until: Double) {
-        let times = RecordingExporter.pieceTimes(of: sample.presentationTimeStamp, until: until, annotations: annotations)
-        for (index, time) in times.enumerated() {
-            let to = index + 1 < times.count ? times[index + 1].seconds : until
-            queued.append((sample, time, time.seconds, to))
-        }
-    }
-
-    private func write(_ piece: (sample: CMSampleBuffer, time: CMTime, from: Double, to: Double)) throws {
-        guard let frame = piece.sample.imageBuffer else { return }
-        let time = piece.time
-        let rendered = try RecordingExporter.render(
-            frame, annotations: annotations, from: piece.from, to: piece.to, pool: adaptor.pixelBufferPool)
-        guard adaptor.append(rendered, withPresentationTime: time) else {
-            throw RecordingExporter.Failure.writer("a frame was refused")
-        }
-        if end > 0 { progress(min(1, time.seconds / end)) }
-    }
-}
-
-/// Copies one sound track's samples as they are.
-private final class AudioLane: ExportLane, @unchecked Sendable {
-    let output: AVAssetReaderTrackOutput
-
-    init(output: AVAssetReaderTrackOutput, input: AVAssetWriterInput, label: String) {
-        self.output = output
-        super.init(input: input, label: label)
-    }
-
-    override func fill() throws -> Bool {
-        while input.isReadyForMoreMediaData {
-            guard let sample = output.copyNextSampleBuffer() else { return true }
-            guard input.append(sample) else { throw RecordingExporter.Failure.writer("a sound sample was refused") }
-        }
-        return false
     }
 }

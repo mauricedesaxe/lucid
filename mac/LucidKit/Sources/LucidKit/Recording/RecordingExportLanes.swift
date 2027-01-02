@@ -1,0 +1,133 @@
+import AVFoundation
+import Foundation
+
+/// Feeds one writer input as it asks, on its own queue, until the lane has nothing more, fails or is stopped.
+class ExportLane: @unchecked Sendable {
+    let input: AVAssetWriterInput
+    let queue: DispatchQueue
+    /// Set once the lane has ended; touched only on `queue`, like `continuation`.
+    private var finished = false
+    private var continuation: CheckedContinuation<Void, any Error>?
+
+    init(input: AVAssetWriterInput, label: String) {
+        self.input = input
+        queue = DispatchQueue(label: "io.github.mauricedesaxe.Lucid.export.\(label)")
+    }
+
+    /// Writes what the input takes now; true once there is nothing more to write.
+    func fill() throws -> Bool { true }
+
+    /// Returns when the lane has written everything, throws when it fails, and stops when its task is cancelled,
+    /// as the export's other lanes are when one fails.
+    func pump() async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                queue.async { [self] in
+                    guard !finished else { return continuation.resume(throwing: CancellationError()) }
+                    self.continuation = continuation
+                    input.requestMediaDataWhenReady(on: queue) { [self] in
+                        guard !finished else { return }
+                        do {
+                            if try fill() { end(nil) }
+                        } catch {
+                            end(error)
+                        }
+                    }
+                }
+            }
+        } onCancel: {
+            queue.async { [self] in end(CancellationError()) }
+        }
+    }
+
+    /// Ends the lane once; on `queue`.
+    private func end(_ error: (any Error)?) {
+        guard !finished else { return }
+        finished = true
+        input.markAsFinished()
+        if let error { continuation?.resume(throwing: error) } else { continuation?.resume() }
+        continuation = nil
+    }
+}
+
+/// Feeds rendered frames to the writer as it asks for them.
+final class VideoLane: ExportLane, @unchecked Sendable {
+    let output: AVAssetReaderTrackOutput
+    let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    let annotations: RecordingAnnotations?
+    let end: Double
+    let progress: @Sendable (Double) -> Void
+    /// The frame read last, written once the next one's time is known.
+    var pending: CMSampleBuffer?
+    /// Copies of the last frame still to write: when each starts and the span whose marks it shows.
+    var queued: [(sample: CMSampleBuffer, time: CMTime, from: Double, to: Double)] = []
+    /// Set once the reader has no more frames.
+    var readAll = false
+
+    init(
+        output: AVAssetReaderTrackOutput, input: AVAssetWriterInput, adaptor: AVAssetWriterInputPixelBufferAdaptor,
+        annotations: RecordingAnnotations?, end: Double, progress: @escaping @Sendable (Double) -> Void
+    ) {
+        self.output = output
+        self.adaptor = adaptor
+        self.annotations = annotations
+        self.end = end
+        self.progress = progress
+        super.init(input: input, label: "video")
+    }
+
+    override func fill() throws -> Bool {
+        while input.isReadyForMoreMediaData {
+            if !queued.isEmpty {
+                try write(queued.removeFirst())
+                continue
+            }
+            if readAll { return true }
+            let next = output.copyNextSampleBuffer()
+            if let frame = pending {
+                queue(frame, until: next?.presentationTimeStamp.seconds ?? end)
+            }
+            pending = next
+            if next == nil { readAll = true }
+        }
+        return false
+    }
+
+    private func queue(_ sample: CMSampleBuffer, until: Double) {
+        let times = RecordingExporter.pieceTimes(
+            of: sample.presentationTimeStamp, until: until, annotations: annotations)
+        for (index, time) in times.enumerated() {
+            let to = index + 1 < times.count ? times[index + 1].seconds : until
+            queued.append((sample, time, time.seconds, to))
+        }
+    }
+
+    private func write(_ piece: (sample: CMSampleBuffer, time: CMTime, from: Double, to: Double)) throws {
+        guard let frame = piece.sample.imageBuffer else { return }
+        let time = piece.time
+        let rendered = try RecordingExporter.render(
+            frame, annotations: annotations, from: piece.from, to: piece.to, pool: adaptor.pixelBufferPool)
+        guard adaptor.append(rendered, withPresentationTime: time) else {
+            throw RecordingExporter.Failure.writer("a frame was refused")
+        }
+        if end > 0 { progress(min(1, time.seconds / end)) }
+    }
+}
+
+/// Copies one sound track's samples as they are.
+final class AudioLane: ExportLane, @unchecked Sendable {
+    let output: AVAssetReaderTrackOutput
+
+    init(output: AVAssetReaderTrackOutput, input: AVAssetWriterInput, label: String) {
+        self.output = output
+        super.init(input: input, label: label)
+    }
+
+    override func fill() throws -> Bool {
+        while input.isReadyForMoreMediaData {
+            guard let sample = output.copyNextSampleBuffer() else { return true }
+            guard input.append(sample) else { throw RecordingExporter.Failure.writer("a sound sample was refused") }
+        }
+        return false
+    }
+}
