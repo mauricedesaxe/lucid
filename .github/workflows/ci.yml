@@ -111,7 +111,7 @@ jobs:
         if: ${{ !cancelled() && steps.swift-tools.outcome == 'success' && steps.swift-base.outcome == 'success' }}
         run: python3 -B ci/swift_checks.py format --base "$SWIFT_CHECK_BASE"
       - name: LucidKit tests
-        run: swift test --package-path mac/LucidKit -Xswiftc -warnings-as-errors
+        run: python3 -B ci/quiet_mac.py -- swift test --package-path mac/LucidKit -Xswiftc -warnings-as-errors
       - name: Build Lucid.app
         run: >-
           xcodebuild -project mac/Lucid.xcodeproj -scheme Lucid -configuration Release

@@ -9,6 +9,9 @@
     /// and Screen Recording grants are what is exercised; the live microphone test then measures
     /// it. LUCID_LIVE_MIC_TONE=0 leaves the tone out, for the take a silent microphone must fail.
     /// It writes take.json into the folder, naming the recording's folder or what went wrong.
+    /// The take is audible and records the main display, so it refuses to run when LUCID_QUIET=1,
+    /// which ci/quiet_mac.py sets; start Lucid's executable directly from the shell, never with `open`,
+    /// which drops the variable and escapes the wrapper.
     public enum LiveMicrophoneTake {
         public static let environmentKey = "LUCID_LIVE_MIC_TAKE"
         public static let toneKey = "LUCID_LIVE_MIC_TONE"
@@ -23,6 +26,8 @@
         @MainActor public static func run(into root: URL, playTone: Bool) async {
             var result = Result()
             do {
+                // A muted run (ci/quiet_mac.py) must stay silent and off the owner's screen: refuse before recording anything.
+                if ProcessInfo.processInfo.environment["LUCID_QUIET"] == "1" { throw Failure.refusedInQuietRun }
                 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
                 let tone = root.appending(path: "tone.wav")
                 try writeTone(to: tone)
@@ -44,7 +49,7 @@
             try? JSONEncoder().encode(result).write(to: root.appending(path: resultFile))
         }
 
-        enum Failure: Error { case notRecording(String) }
+        enum Failure: Error { case notRecording(String), refusedInQuietRun }
 
         private static func play(_ tone: URL) async throws {
             let player = Process()

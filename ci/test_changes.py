@@ -26,6 +26,7 @@ class TouchedTest(unittest.TestCase):
             changes.touched(["ci/swift_checks.py"]),
             {"ci": True, "docs": False, "mac": True, "worker": False},
         )
+        self.assertTrue(changes.touched(["ci/quiet_mac.py"])["mac"])
         self.assertEqual(
             changes.touched([".github/workflows/preview.yml"]),
             {"ci": True, "docs": False, "mac": False, "worker": False},
