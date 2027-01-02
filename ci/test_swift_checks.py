@@ -47,7 +47,7 @@ class StandInTools(unittest.TestCase):
         self.bin.mkdir()
         self.env = {
             # The rollout's exact builds, written out here rather than read from the module under test.
-            "LAZAR_LINT": self.stand_in("lazar-lint", 'echo "lazar-lint cdef64e3a680d282a2071a74e00d567c261c48b9"'),
+            "LAZAR_LINT": self.stand_in("lazar-lint", 'echo "lazar-lint 5a57554eb432a4ade6ec44f50bf560f6263a29a5"'),
             "LAZAR_SWIFTLINT": self.stand_in("swiftlint", 'echo "0.65.1"'),
             "LAZAR_SWIFT_SYNTAX": self.stand_in("swift-syntax", 'echo "lazar-swift-syntax 0.1.0 (swift-syntax 600.0.1)"'),
             "SWIFT_FORMAT": self.stand_in("swift-format", 'echo "6.2.3"'),
