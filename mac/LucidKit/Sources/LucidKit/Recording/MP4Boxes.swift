@@ -21,7 +21,9 @@ public enum MP4Boxes {
         var types: [String] = []
         while offset < length {
             try handle.seek(toOffset: offset)
-            guard let header = try handle.read(upToCount: 16), header.count >= 8 else { throw Failure.truncated(offset: offset) }
+            guard let header = try handle.read(upToCount: 16), header.count >= 8 else {
+                throw Failure.truncated(offset: offset)
+            }
             let bytes = [UInt8](header)
             var size = bytes[0..<4].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
             types.append(String(decoding: bytes[4..<8], as: UTF8.self))
@@ -91,7 +93,9 @@ extension MP4Boxes {
             case "moof":
                 guard end <= length, size <= 1 << 24,
                     let runs = Self.sampleRuns(moof: try box(), at: offset, defaultSizes: defaultSizes),
-                    runs.allSatisfy({ run in media.contains { $0.lowerBound <= run.lowerBound && run.upperBound <= $0.upperBound } })
+                    runs.allSatisfy({ run in
+                        media.contains { $0.lowerBound <= run.lowerBound && run.upperBound <= $0.upperBound }
+                    })
                 else { return offset }
             default:
                 break
@@ -115,7 +119,8 @@ extension MP4Boxes {
 
     /// The byte ranges in the file of the sample runs a `moof` at `origin` lists, or nil when it
     /// cannot be read.
-    private static func sampleRuns(moof: [UInt8], at origin: UInt64, defaultSizes: [UInt32: UInt32]) -> [Range<UInt64>]? {
+    private static func sampleRuns(moof: [UInt8], at origin: UInt64, defaultSizes: [UInt32: UInt32]) -> [Range<UInt64>]?
+    {
         guard moof.count >= 8 else { return nil }
         var runs: [Range<UInt64>] = []
         var previousTrackEnd = origin
@@ -141,7 +146,8 @@ extension MP4Boxes {
                 var reader = Reader(bytes: moof, range: trun.body)
                 guard let flags = reader.flags(), let count = reader.uint32() else { return nil }
                 if flags & 0x1 != 0 {
-                    guard let value = reader.uint32(), let start = Int64(exactly: base).map({ $0 + Int64(Int32(bitPattern: value)) }),
+                    guard let value = reader.uint32(),
+                        let start = Int64(exactly: base).map({ $0 + Int64(Int32(bitPattern: value)) }),
                         start >= 0
                     else { return nil }
                     next = UInt64(start)
@@ -155,7 +161,9 @@ extension MP4Boxes {
                 if flags & 0x200 != 0 {
                     let sizeField = fields.firstIndex(of: 0x200)!
                     bytes = (0..<Int(count)).reduce(0) { total, sample in
-                        total + UInt64(Self.uint32(moof, reader.range.lowerBound + (sample * fields.count + sizeField) * 4))
+                        total
+                            + UInt64(
+                                Self.uint32(moof, reader.range.lowerBound + (sample * fields.count + sizeField) * 4))
                     }
                 }
                 guard next <= UInt64.max - bytes else { return nil }

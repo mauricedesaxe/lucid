@@ -98,38 +98,44 @@ public final class RecordingWriter: @unchecked Sendable {
         writer.movieFragmentInterval = Self.fragmentInterval
 
         let pixels = Double(options.size.width * options.size.height)
-        video = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: options.size.width,
-            AVVideoHeightKey: options.size.height,
-            AVVideoColorPropertiesKey: [
-                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
-            ],
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: Int(pixels * Double(options.frameRate) * 0.08),
-                AVVideoExpectedSourceFrameRateKey: options.frameRate,
-                AVVideoMaxKeyFrameIntervalKey: options.frameRate * 2,
-                // Reordered frames make the fragmented writer fail partway through a live capture
-                // (-16341, an invalid sample time), so frames are stored in the order they are shown.
-                AVVideoAllowFrameReorderingKey: false,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-            ],
-        ])
+        video = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: options.size.width,
+                AVVideoHeightKey: options.size.height,
+                AVVideoColorPropertiesKey: [
+                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                    AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+                ],
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: Int(pixels * Double(options.frameRate) * 0.08),
+                    AVVideoExpectedSourceFrameRateKey: options.frameRate,
+                    AVVideoMaxKeyFrameIntervalKey: options.frameRate * 2,
+                    // Reordered frames make the fragmented writer fail partway through a live capture
+                    // (-16341, an invalid sample time), so frames are stored in the order they are shown.
+                    AVVideoAllowFrameReorderingKey: false,
+                    AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                ],
+            ])
         video.expectsMediaDataInRealTime = true
         adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: nil)
         writer.add(video)
 
         var audio: [MediaTrack: AVAssetWriterInput] = [:]
-        for (track, on, channels) in [(MediaTrack.systemAudio, options.systemAudio, 2), (.microphone, options.microphone, 1)]
+        for (track, on, channels) in [
+            (MediaTrack.systemAudio, options.systemAudio, 2), (.microphone, options.microphone, 1),
+        ]
         where on {
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 48_000,
-                AVNumberOfChannelsKey: channels,
-                AVEncoderBitRateKey: channels == 2 ? 192_000 : 96_000,
-            ])
+            let input = AVAssetWriterInput(
+                mediaType: .audio,
+                outputSettings: [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC,
+                    AVSampleRateKey: 48_000,
+                    AVNumberOfChannelsKey: channels,
+                    AVEncoderBitRateKey: channels == 2 ? 192_000 : 96_000,
+                ])
             input.expectsMediaDataInRealTime = true
             writer.add(input)
             audio[track] = input
@@ -189,7 +195,8 @@ public final class RecordingWriter: @unchecked Sendable {
         var position = next
         while position < start {
             let frames = Int(min(start - position, 4_096))
-            guard let silence = Self.silence(like: format, frames: frames, at: CMTime(value: position, timescale: scale)),
+            guard
+                let silence = Self.silence(like: format, frames: frames, at: CMTime(value: position, timescale: scale)),
                 input.isReadyForMoreMediaData, input.append(silence)
             else { return }
             position += Int64(frames)
@@ -212,14 +219,19 @@ public final class RecordingWriter: @unchecked Sendable {
     /// Silent linear PCM in the same format as the track's own buffers.
     static func silence(like format: CMFormatDescription, frames: Int, at time: CMTime) -> CMSampleBuffer? {
         guard let description = format.audioStreamBasicDescription else { return nil }
-        let planes = description.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        let planes =
+            description.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
             ? Int(description.mChannelsPerFrame) : 1
         let bytes = frames * Int(description.mBytesPerFrame) * planes
         var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil, customBlockSource: nil,
-            offsetToData: 0, dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr,
-            let block, CMBlockBufferFillDataBytes(with: 0, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes) == noErr
+        guard
+            CMBlockBufferCreateWithMemoryBlock(
+                allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil, customBlockSource: nil,
+                offsetToData: 0, dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
+                == noErr,
+            let block,
+            CMBlockBufferFillDataBytes(with: 0, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes)
+                == noErr
         else { return nil }
         var sample: CMSampleBuffer?
         CMAudioSampleBufferCreateReadyWithPacketDescriptions(

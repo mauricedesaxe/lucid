@@ -27,7 +27,9 @@ public struct RecordingSession: Codable, Sendable, Equatable {
         }
     }
 
-    public init(createdAt: Date, target: RecordingManifest.Target, options: RecordingWriter.Options, camera: Camera? = nil) {
+    public init(
+        createdAt: Date, target: RecordingManifest.Target, options: RecordingWriter.Options, camera: Camera? = nil
+    ) {
         self.createdAt = createdAt
         self.target = target
         self.options = options

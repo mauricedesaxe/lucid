@@ -19,7 +19,8 @@ extension RecordingFixtureTests.RecordingRecoveryTests {
         // Noise, which does not compress, so each fragment's samples span many disk blocks.
         let options = RecordingWriter.Options(
             size: CaptureSize(width: 192, height: 108), frameRate: 60, systemAudio: true, microphone: false)
-        let session = RecordingSession(createdAt: Date(), target: .init(kind: .display, name: "Full disk"), options: options)
+        let session = RecordingSession(
+            createdAt: Date(), target: .init(kind: .display, name: "Full disk"), options: options)
         let url = work.appending(path: RecordingPackager.videoFile)
         let writer = try RecordingWriter(url: url, options: options)
         let noise = try (0..<6).map { _ in try Self.noise(width: 192, height: 108) }
@@ -30,7 +31,8 @@ extension RecordingFixtureTests.RecordingRecoveryTests {
             let host = start + Double(frame) / 60
             writer.appendFrame(noise[frame % noise.count], at: CMTime(hostSeconds: host))
             while nextAudio <= host {
-                writer.appendAudio(try RecordingFixtureTests.audioBuffer(at: nextAudio, frames: 1024, channels: 2), to: .systemAudio)
+                writer.appendAudio(
+                    try RecordingFixtureTests.audioBuffer(at: nextAudio, frames: 1024, channels: 2), to: .systemAudio)
                 nextAudio += 1024 / 48_000
             }
             try await Task.sleep(for: .milliseconds(2))
@@ -60,21 +62,28 @@ extension RecordingFixtureTests.RecordingRecoveryTests {
         // samples end, so export fails, or past it, so export reads the wrong bytes as samples.
         func fullDiskFile(_ cut: Int, tail: Int) -> Data {
             var data = file.prefix(cut)
-            withUnsafeBytes(of: UInt32(cut - wholeEnd).bigEndian) { data.replaceSubrange(wholeEnd..<wholeEnd + 4, with: $0) }
+            withUnsafeBytes(of: UInt32(cut - wholeEnd).bigEndian) {
+                data.replaceSubrange(wholeEnd..<wholeEnd + 4, with: $0)
+            }
             let next = Data([0, 0, 0, 8] + Array("wide".utf8) + [0, 0, 0, 0] + Array("mdat".utf8))
             return data + moof + next + file[samplesStart..<samplesStart + tail]
         }
         let block = 4_096
         let cuts = Array(stride(from: (samplesStart / block + 1) * block, to: moofStart, by: block))
         let cases = cuts.flatMap { cut in [(cut, 1_000), (cut, moofStart - cut + 1_000)] }
-        print("last fragment's samples: bytes \(samplesStart)..<\(moofStart), \(cuts.count) block boundaries, \(cases.count) cases")
+        print(
+            "last fragment's samples: bytes \(samplesStart)..<\(moofStart), \(cuts.count) block boundaries, \(cases.count) cases"
+        )
         #expect(cuts.count >= 10)
 
         // Left as the writer leaves it, such a file fails to export.
         let broken = work.appending(path: "broken.mp4")
         try fullDiskFile(cuts[cuts.count / 2], tail: 1_000).write(to: broken)
-        let export = try #require(AVAssetExportSession(asset: AVURLAsset(url: broken), presetName: AVAssetExportPresetPassthrough))
-        await #expect(throws: (any Error).self) { try await export.export(to: work.appending(path: "copy.mp4"), as: .mp4) }
+        let export = try #require(
+            AVAssetExportSession(asset: AVURLAsset(url: broken), presetName: AVAssetExportPresetPassthrough))
+        await #expect(throws: (any Error).self) {
+            try await export.export(to: work.appending(path: "copy.mp4"), as: .mp4)
+        }
 
         let library = RecordingLibrary(root: work.appending(path: "Library"))
         try FileManager.default.createDirectory(at: library.root, withIntermediateDirectories: true)
@@ -88,11 +97,15 @@ extension RecordingFixtureTests.RecordingRecoveryTests {
         for recording in library.recordings() {
             let name = recording.folder.lastPathComponent
             let duration = try await Self.videoDuration(recording.video)
-            #expect(abs(duration - expected) < RecordingFixtureTests.frame, "\(name): kept \(duration) s of \(expected) s")
+            #expect(
+                abs(duration - expected) < RecordingFixtureTests.frame, "\(name): kept \(duration) s of \(expected) s")
             #expect(abs(recording.manifest.duration - duration) < 0.001, "\(name)")
             #expect(recording.manifest.audio != nil, "\(name): \(recording.manifest.missing)")
             #expect(recording.manifest.video.fastStart, "\(name) is not fast start: \(recording.manifest.missing)")
-            #expect(recording.manifest.missing == ["\(RecordingPackager.cursorFile): Lucid quit before the pointer track was saved."])
+            #expect(
+                recording.manifest.missing == [
+                    "\(RecordingPackager.cursorFile): Lucid quit before the pointer track was saved."
+                ])
         }
     }
 }
@@ -109,21 +122,26 @@ extension RecordingFixtureTests.RecordingRecoveryTests {
             let url = work.appending(path: "\(samples).mp4")
             let (file, moof) = Self.file(samples: samples, defaultSize: 100, media: 1_000)
             try file.write(to: url)
-            #expect(try MP4Boxes.firstIncompleteFragment(in: url) == (whole ? nil : moof), "\(samples) samples of 100 bytes")
+            #expect(
+                try MP4Boxes.firstIncompleteFragment(in: url) == (whole ? nil : moof), "\(samples) samples of 100 bytes"
+            )
         }
     }
 
     /// ftyp, an mdat of `media` bytes, a moov whose trex gives track 1 `defaultSize`, then a moof
     /// listing `samples` samples of track 1 from the mdat's first byte, with no sizes of their own.
     static func file(samples: Int, defaultSize: UInt32, media: Int) -> (Data, UInt64) {
-        func box(_ type: String, _ body: [UInt8]) -> [UInt8] { uint32(UInt32(8 + body.count)) + Array(type.utf8) + body }
+        func box(_ type: String, _ body: [UInt8]) -> [UInt8] {
+            uint32(UInt32(8 + body.count)) + Array(type.utf8) + body
+        }
         func uint32(_ value: UInt32) -> [UInt8] { withUnsafeBytes(of: value.bigEndian, Array.init) }
         let ftyp = box("ftyp", Array("isom".utf8) + uint32(0))
         let mdat = box("mdat", [UInt8](repeating: 0, count: media))
         let trex = box("trex", uint32(0) + uint32(1) + uint32(1) + uint32(0) + uint32(defaultSize) + uint32(0))
         let moov = box("moov", box("mvhd", [UInt8](repeating: 0, count: 100)) + box("mvex", trex))
         let base = UInt64(ftyp.count + 8)
-        let tfhd = box("tfhd", uint32(0x1) + uint32(1) + uint32(UInt32(base >> 32)) + uint32(UInt32(base & 0xFFFF_FFFF)))
+        let tfhd = box(
+            "tfhd", uint32(0x1) + uint32(1) + uint32(UInt32(base >> 32)) + uint32(UInt32(base & 0xFFFF_FFFF)))
         let trun = box("trun", uint32(0) + uint32(UInt32(samples)))
         let moof = box("moof", box("mfhd", uint32(0) + uint32(1)) + box("traf", tfhd + trun))
         return (Data(ftyp + mdat + moov + moof), UInt64(ftyp.count + mdat.count + moov.count))
