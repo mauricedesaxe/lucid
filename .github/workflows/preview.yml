@@ -37,6 +37,12 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      # R2 aborts uploads never completed at the age the Worker expires them.
+      - name: Set the preview bucket's lifecycle rules
+        run: npx wrangler r2 bucket lifecycle set lucid-preview-media --file r2-lifecycle.json --force --env preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       # Preview URLs are switched on by a deploy, so the Worker is created
       # once. env.preview keeps workers_dev off, so it gets no public route.
       # Only Cloudflare's "Worker does not exist" error (10007) deploys; any
