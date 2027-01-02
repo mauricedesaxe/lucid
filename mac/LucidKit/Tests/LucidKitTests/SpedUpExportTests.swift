@@ -97,6 +97,55 @@ import Testing
         return try #require(buffer)
     }
 
+    /// The reader's edge frame has no IOSurface, which the writer cannot encode; where a tick of the video clock starts
+    /// between it and the next frame it is written, so it is copied into a frame from the writer's pool first, with
+    /// its pixels and colour tags.
+    @Test func aFrameWithoutAnIOSurfaceIsCopiedIntoOneWithIt() throws {
+        let (width, height) = (16, 8)
+        var made: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &made)
+        let frame = try #require(made)
+        #expect(CVPixelBufferGetIOSurface(frame) == nil)
+        CVPixelBufferLockBaseAddress(frame, [])
+        let rows = try #require(CVPixelBufferGetBaseAddress(frame)), stride = CVPixelBufferGetBytesPerRow(frame)
+        for y in 0..<height {
+            for x in 0..<width {
+                let pixel = rows.advanced(by: y * stride + x * 4).assumingMemoryBound(to: UInt8.self)
+                (pixel[0], pixel[1], pixel[2], pixel[3]) = (UInt8(x * 15), UInt8(y * 30), 200, 255)
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(frame, [])
+        CVBufferSetAttachment(
+            frame, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+        var pool: CVPixelBufferPool?
+        CVPixelBufferPoolCreate(
+            nil, nil,
+            [
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey: width,
+                kCVPixelBufferHeightKey: height, kCVPixelBufferIOSurfacePropertiesKey: [String: Any](),
+            ] as CFDictionary, &pool)
+
+        let writerPool = try #require(pool)
+        let copy = try RecordingExporter.encodable(frame, pool: writerPool)
+        #expect(CVPixelBufferGetIOSurface(copy) != nil)
+        let tag = CVBufferCopyAttachment(copy, kCVImageBufferColorPrimariesKey, nil) as? String
+        #expect(tag == kCVImageBufferColorPrimaries_ITU_R_709_2 as String)
+        CVPixelBufferLockBaseAddress(frame, .readOnly)
+        CVPixelBufferLockBaseAddress(copy, .readOnly)
+        defer {
+            CVPixelBufferUnlockBaseAddress(copy, .readOnly)
+            CVPixelBufferUnlockBaseAddress(frame, .readOnly)
+        }
+        for y in 0..<height {
+            let original = Data(bytes: rows.advanced(by: y * stride), count: width * 4)
+            let copied = Data(
+                bytes: try #require(CVPixelBufferGetBaseAddress(copy)).advanced(
+                    by: y * CVPixelBufferGetBytesPerRow(copy)),
+                count: width * 4)
+            #expect(copied == original, "row \(y)")
+        }
+    }
+
     /// A folder holding the clip with a section sped up 1.5 times from 4.2 to 9 s, and the export's length.
     static func spedUpFolder() async throws -> (URL, Double) {
         let folder = FileManager.default.temporaryDirectory.appending(path: "LucidSpedUp-\(UUID().uuidString)")
@@ -168,7 +217,8 @@ import Testing
 
     /// A section sped up 1.5 times from 4.2 to 9 s ends on a recorded frame, and the reader hands that frame out a
     /// microsecond before the section's end without an IOSurface. The writer could not encode it, failed, and refused
-    /// the next sound sample, so the export stopped with "a sound sample was refused".
+    /// the next sound sample, so the export stopped with "a sound sample was refused". That frame shares the next frame's
+    /// tick and is left out; `encodable` copies it where a tick starts between the two.
     @Test func aSpedUpSectionEndingOnARecordedFrameExportsWithItsSound() async throws {
         let (folder, length) = try await Self.spedUpFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -177,5 +227,38 @@ import Testing
         #expect(abs(try await asset.load(.duration).seconds - length) < 0.05)
         let sound = try #require(try await asset.loadTracks(withMediaType: .audio).first)
         #expect(abs(try await sound.load(.timeRange).end.seconds - length) < 0.05)
+    }
+
+    /// A pointer moving through a section sped up twice from 4 to 12 s: the export draws a copy of the held frame
+    /// every 1/30 s, and some recorded frames play a fraction of a nanosecond after such a copy. Both fell on one
+    /// tick of the export's clock, and the writer then sometimes failed with -16364, reported as "a sound sample was
+    /// refused" or "a frame was refused". Each written frame now has its own tick.
+    @Test func aPointerMovingThroughASpedUpSectionWritesEachFrameOnItsOwnTick() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "LucidSpedUp-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try await Self.writeClip(to: folder.appending(path: RecordingPackager.videoFile))
+        let moves = stride(from: 0.0, to: Self.seconds, by: 0.01).map { t in
+            CursorTrack.PointerSample(t: t, x: 20 + 280 * abs(sin(t)), y: 90)
+        }
+        let picture = CursorTrack.SourceFrame(t: 0, x: 0, y: 0, width: 320, height: 180)
+        let cursor = CursorTrack(sources: [picture], moves: moves, clicks: [], typing: [], typingAvailable: false)
+        try JSONEncoder().encode(cursor).write(to: folder.appending(path: RecordingPackager.cursorFile))
+        var project = StudioProject(video: RecordingPackager.videoFile)
+        project.commit(StudioEdit(speeds: [SpeedSpan(span: TimeSpan(start: 4, end: 12), rate: 2)]), change: "Speed up")
+        try project.write(in: folder)
+
+        let asset = AVURLAsset(url: try await RecordingExporter.export(folder: folder))
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+            track: try #require(try await asset.loadTracks(withMediaType: .video).first), outputSettings: nil)
+        reader.add(output)
+        #expect(reader.startReading())
+        var times: [CMTime] = []
+        while let sample = output.copyNextSampleBuffer() {
+            if sample.numSamples > 0 { times.append(sample.presentationTimeStamp) }
+        }
+        let shared = Dictionary(grouping: times, by: { $0 }).filter { $0.value.count > 1 }.keys.map(\.seconds).sorted()
+        #expect(shared.isEmpty, "frames sharing a time: \(shared)")
     }
 }

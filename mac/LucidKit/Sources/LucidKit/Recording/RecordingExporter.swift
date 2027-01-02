@@ -18,6 +18,9 @@ public enum RecordingExporter {
     static let stallLimit: Duration = .seconds(30)
     /// Reads a sound track's next sample; nil once it has no more.
     typealias SoundRead = @Sendable (AVAssetReaderTrackOutput) -> CMSampleBuffer?
+    /// Ticks a second of the clock the export's picture is timed on. The writer times each frame on it, and two
+    /// frames on one tick make it fail now and then with -16364.
+    static let videoClock: CMTimeScale = 600
 
     public enum Failure: Error, Equatable, LocalizedError {
         case marksUnreadable(String)
@@ -142,50 +145,56 @@ public enum RecordingExporter {
         try? FileManager.default.removeItem(at: folder.appending(path: exportFile))
     }
 
-    /// When each exported copy of a source frame starts: the frame's own time, then every mark start or end
-    /// that falls while it is on screen, so a mark shows only from its start to its end even on a frame held
-    /// for seconds. Each copy takes the marks of its rounded times, so a start is rounded down and an end up: a
-    /// mark whose end falls between two ticks would otherwise stay on the copy cut at its end, held for seconds.
+    /// When each exported copy of a source frame starts, on ticks of `videoClock`: the frame's own time, then every
+    /// mark start or end that falls while it is on screen, so a mark shows only from its start to its end even on a
+    /// frame held for seconds. Each copy takes the marks of its rounded times, so a start is rounded down and an end
+    /// up: a mark whose end falls between two ticks would otherwise stay on the copy cut at its end, held for seconds.
     /// When the output moves between frames, as a zoom or the pointer does, a copy also starts every
     /// `1 / motionRate` seconds, so the move plays smoothly over a frame held still.
     /// `differ(a, b)` says whether the output looks different at output time `b` than at `a`; a motion copy starts
     /// only where it does, so a still stretch stays one frame.
+    /// Each copy starts on a later tick than the one before and before the tick of `until`, where the next frame
+    /// starts, so no two written frames share a tick; a frame that starts on the same tick as the next one has no
+    /// copy at all.
     static func pieceTimes(
         of start: CMTime, until: Double, annotations: RecordingAnnotations?, motionRate: Int32? = nil,
         differ: (Double, Double) -> Bool = { _, _ in true }
     ) -> [CMTime] {
-        var times = [start]
-        var cuts: [CMTime] = []
+        let first = onClock(start.seconds), last = onClock(until)
+        guard first < last else { return [] }
+        var cuts: [CMTimeValue] = []
         if let annotations {
-            let scale = max(start.timescale, 600)
-            cuts += annotations.marks.map { tick($0.start, scale: scale, up: false) }
-            cuts += annotations.marks.compactMap { $0.end.map { tick($0, scale: scale, up: true) } }
+            cuts += annotations.marks.map { tick($0.start, up: false) }
+            cuts += annotations.marks.compactMap { $0.end.map { tick($0, up: true) } }
         }
         if let motionRate, motionRate > 0 {
             var index = CMTimeValue((start.seconds * Double(motionRate)).rounded(.down)) + 1
             var shown = start.seconds
             while Double(index) / Double(motionRate) < until {
-                let time = CMTime(value: index, timescale: motionRate)
-                if differ(shown, time.seconds) {
-                    cuts.append(time)
-                    shown = time.seconds
+                let time = Double(index) / Double(motionRate)
+                if differ(shown, time) {
+                    cuts.append(onClock(time))
+                    shown = time
                 }
                 index += 1
             }
         }
-        for time in Set(cuts).sorted() where time > start && time.seconds < until {
-            times.append(time)
-        }
-        return times
+        let ticks = [first] + Set(cuts).sorted().filter { first < $0 && $0 < last }
+        return ticks.map { CMTime(value: $0, timescale: videoClock) }
     }
 
-    /// `seconds` on a `scale` grid, rounded down or up as the time comparisons of the marks see it.
-    private static func tick(_ seconds: Double, scale: CMTimeScale, up: Bool) -> CMTime {
-        var value = CMTimeValue((seconds * Double(scale)).rounded())
-        while up ? Double(value) / Double(scale) < seconds : Double(value) / Double(scale) > seconds {
+    /// The tick of `videoClock` nearest `seconds`.
+    static func onClock(_ seconds: Double) -> CMTimeValue {
+        CMTimeValue((seconds * Double(videoClock)).rounded())
+    }
+
+    /// `seconds` on `videoClock`, rounded down or up as the time comparisons of the marks see it.
+    private static func tick(_ seconds: Double, up: Bool) -> CMTimeValue {
+        var value = onClock(seconds)
+        while up ? Double(value) / Double(videoClock) < seconds : Double(value) / Double(videoClock) > seconds {
             value += up ? 1 : -1
         }
-        return CMTime(value: value, timescale: scale)
+        return value
     }
 
     /// One video frame with the marks shown during `[from, to)` burned in, framed and with the pointer drawn as
@@ -212,8 +221,9 @@ public enum RecordingExporter {
     }
 
     /// `frame` as the writer can encode it. The writer converts only frames backed by an IOSurface, and the reader
-    /// hands out one without where a sped-up section ends on a recorded frame, so such a frame is copied into a
-    /// frame from `pool`, with its colour tags.
+    /// hands out one without where a sped-up section ends on a recorded frame, a microsecond before the next frame.
+    /// `pieceTimes` leaves that frame out when both fall on one tick of `videoClock`; when a tick starts between
+    /// them it is written, so it is copied into a frame from `pool`, with its colour tags.
     static func encodable(_ frame: CVPixelBuffer, pool: CVPixelBufferPool?) throws -> CVPixelBuffer {
         guard CVPixelBufferGetIOSurface(frame) == nil else { return frame }
         guard let image = cgImage(frame), let pool, let copy = draw(image, pool: pool) else {
@@ -379,6 +389,7 @@ private final class ExportJob: @unchecked Sendable {
         let moves = frames?.moves == true
         let fps = max(moves ? Int(Self.motionRate) : 1, Int(frameRate.rounded()))
         let videoIn = Self.videoInput(width: width, height: height, fps: fps)
+        videoIn.mediaTimeScale = RecordingExporter.videoClock
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: videoIn,
             sourcePixelBufferAttributes: [
@@ -425,7 +436,8 @@ private final class ExportJob: @unchecked Sendable {
             throw error
         }
         if reader.status == .failed { throw Failure.reader(reader.error?.localizedDescription ?? "unknown") }
-        writer.endSession(atSourceTime: CMTime(seconds: end, preferredTimescale: 600))
+        writer.endSession(
+            atSourceTime: CMTime(value: RecordingExporter.onClock(end), timescale: RecordingExporter.videoClock))
         // Not `await writer.finishWriting()`: the completion thunk Swift makes for it replaces the one
         // AVAssetExportSession's async export resumes through, and that export then crashes when it finishes.
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
