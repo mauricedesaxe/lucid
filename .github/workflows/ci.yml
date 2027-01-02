@@ -86,7 +86,7 @@ jobs:
           # Swift lint compares the change with its merge base, which needs the whole history.
           fetch-depth: 0
           persist-credentials: false
-      - name: Swift lint tools are the pinned versions
+      - name: Swift lint tools work and swift-format is the pinned version
         id: swift-tools
         run: python3 -B ci/swift_checks.py tools
       - name: Choose the commit the Swift checks compare against
