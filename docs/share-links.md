@@ -24,10 +24,13 @@ Every route needs `Authorization: Bearer <owner token>`. The token is 43 charact
 | `POST /api/uploads/<upload id>/parts` | `{"parts": [{"number", "md5"}]}` | Answers a signed target for each part, at most 10 at a time. |
 | `POST /api/uploads/<upload id>/complete` | `{"parts": [{"number", "md5"}]}` | Completes the upload once every part R2 holds has its declared size and MD5, and records the file. |
 | `POST /api/uploads/<upload id>/abort` | `{}` | Ends the upload and drops its parts. |
-| `POST /api/captures/<id>/revisions/<number>/complete` | `{}` | Makes the uploaded revision one that can be approved and shared. |
+| `POST /api/captures/<id>/revisions/<number>/complete` | `{"keyframes"?}` | Makes the uploaded revision one that can be approved and shared, and starts its processing. See [processing](processing.md). |
+| `POST /api/captures/<id>/revisions/<number>/delete` | `{}` | Deletes a revision guests are not shown, with its files and processing results. |
 | `POST /api/captures/<id>/revisions/<number>/approve` | `{}` | Makes that revision the one guests see. |
 | `POST /api/captures/<id>/grants` | `{}` | Creates a grant. Answers its `id` and its `url`, which holds the link secret; the Worker stores only the secret's SHA-256, so the link is shown once. |
 | `POST /api/grants/<grant id>/revoke` | `{}` | Revokes the grant. Revoking again keeps the first time. |
+
+The processing routes (`/api/processing`, `/api/processing/setup`, `/api/processing/cap`, and each revision's `processing` and `process`) are in [processing](processing.md).
 
 ## Uploading a revision
 
@@ -52,7 +55,7 @@ The Worker reaches R2's S3 API with a key pair limited to its own bucket. Withou
 
 ## Storage
 
-D1 holds five tables (`worker/migrations/`): `captures`, `revisions` (the R2 key, size and etag of each revision's rendition), `grants` (the hash of each link secret, and when it was revoked), `uploads` (each multipart upload and its state) and `revision_files` (the files each revision holds). It is not a library: search and derived records live in Minerva.
+D1 holds nine tables (`worker/migrations/`): `captures`, `revisions` (the R2 key, size and etag of each revision's rendition), `grants` (the hash of each link secret, and when it was revoked), `uploads` (each multipart upload and its state), `revision_files` (the files each revision holds), and for [processing](processing.md) `processing_settings`, `processing_spend`, `processing_jobs` and `processing_results`. It is not a library: search and derived records live in Minerva.
 
 ## Environments
 

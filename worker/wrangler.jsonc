@@ -9,7 +9,8 @@
   "preview_urls": false,
   "observability": { "enabled": true },
   // Tests import the sample recording in media/ as bytes.
-  "rules": [{ "type": "Data", "globs": ["**/*.mp4"], "fallthrough": false }],
+  // The processing setup check (src/processing/check.ts) bundles its test sound and picture too.
+  "rules": [{ "type": "Data", "globs": ["**/*.mp4", "**/*.m4a", "**/*.png"], "fallthrough": false }],
   "d1_databases": [
     {
       "binding": "DB",
@@ -19,6 +20,8 @@
     }
   ],
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "lucid-media" }],
+  // Route A: one instance per completed revision (src/processing/workflow.ts).
+  "workflows": [{ "name": "lucid-processing", "binding": "PROCESSING", "class_name": "ProcessingWorkflow" }],
   // The same bucket through R2's S3 API, for resumable uploads (src/s3.ts).
   "vars": { "R2_BUCKET": "lucid-media" },
   "env": {
@@ -37,6 +40,7 @@
         }
       ],
       "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "lucid-preview-media" }],
+      "workflows": [{ "name": "lucid-preview-processing", "binding": "PROCESSING", "class_name": "ProcessingWorkflow" }],
       "vars": { "R2_BUCKET": "lucid-preview-media" }
     }
   }

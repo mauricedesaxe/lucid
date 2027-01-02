@@ -19,6 +19,8 @@ export default defineConfig(async () => ({
           R2_ACCOUNT_ID: "00000000000000000000000000000000",
           R2_ACCESS_KEY_ID: "test-access-key",
           R2_SECRET_ACCESS_KEY: "test-secret-key",
+          // 32 bytes, base64: seals the model endpoint's API key (src/processing/settings.ts).
+          PROCESSING_SEAL_KEY: "bHVjaWQtdGVzdC1zZWFsLWtleS0wMDAwMDAwMDAwMDA=",
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
         },
       },
