@@ -21,6 +21,7 @@ public final class ScreenshotController {
     /// Recordings listed in the same library window, beside the screenshots.
     @ObservationIgnored public let recordings: RecordingController?
     @ObservationIgnored private var editorWindow: NSWindow?
+    @ObservationIgnored private var recordingEditorWindow: NSWindow?
     @ObservationIgnored private let styleStore = StillStyleStore()
 
     public init(
@@ -82,7 +83,17 @@ public final class ScreenshotController {
         window.makeKeyAndOrderFront(nil)
     }
 
-    private func makeEditorWindow() -> NSWindow {
+    /// Opens a recording to redact areas and export it, replacing any recording open there.
+    public func openRecordingEditor(for recording: LibraryRecording) {
+        let window = recordingEditorWindow ?? makeEditorWindow(name: "LucidRecordingEditor")
+        recordingEditorWindow = window
+        window.title = recording.folder.lastPathComponent
+        window.contentView = NSHostingView(rootView: RecordingEditorView(model: RecordingEditorModel(recording: recording)))
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeEditorWindow(name: String = "LucidEditor") -> NSWindow {
         let window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 1100, height: 680),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -90,8 +101,8 @@ public final class ScreenshotController {
         )
         window.identifier = NSUserInterfaceItemIdentifier(SceneID.editor)
         window.isReleasedWhenClosed = false
-        window.setFrameAutosaveName("LucidEditor")
-        if !window.setFrameUsingName("LucidEditor") { window.center() }
+        window.setFrameAutosaveName(name)
+        if !window.setFrameUsingName(name) { window.center() }
         return window
     }
 

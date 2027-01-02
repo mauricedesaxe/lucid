@@ -56,6 +56,25 @@ public enum MarkPalette {
 }
 
 extension MarkTool {
+    /// The tools the drawing overlay offers while recording.
+    public static let live: [MarkTool] = [.ink, .arrow, .box, .highlight]
+
+    /// The mark a drag from `start` to `end` makes, through `ink` for freehand; nil for tools that do not drag.
+    func mark(from start: NormalizedPoint, to end: NormalizedPoint, ink: [NormalizedPoint], color: RGBA) -> StillMark? {
+        let box = NormalizedRect(corner: start, end)
+        let maskColor = RGBA(red: 0.11, green: 0.11, blue: 0.12)
+        switch self {
+        case .arrow: return StillMark(shape: .arrow(tail: start, head: end), color: color)
+        case .ink: return InkStroke(ink).map { StillMark(shape: .ink($0), color: color) }
+        case .box: return StillMark(shape: .box(box), color: color)
+        case .circle: return StillMark(shape: .circle(box), color: color)
+        case .highlight: return StillMark(shape: .highlight(box), color: color)
+        case .solidMask: return StillMark(shape: .mask(box, .solid), color: maskColor)
+        case .pixelateMask: return StillMark(shape: .mask(box, .pixelate), color: maskColor)
+        case .select, .step, .text: return nil
+        }
+    }
+
     static func title(for mark: StillMark) -> String {
         switch mark.kind {
         case .mask: mark.mask == .pixelate ? MarkTool.pixelateMask.title : MarkTool.solidMask.title

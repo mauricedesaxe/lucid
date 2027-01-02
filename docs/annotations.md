@@ -1,6 +1,6 @@
-# Still annotations format (annotations.json)
+# Annotations format (annotations.json)
 
-Lucid saves the marks drawn on a screenshot in a JSON file beside its PNG, as decision 6 in the [spec](spec.md) chose: vector shapes, normalized boxes and notes, never pixels. The PNG stays the untouched original, and the marks can be edited again at any time.
+Lucid saves the marks drawn on a screenshot or a recording in a JSON file, as decision 6 in the [spec](spec.md) chose: vector shapes, normalized boxes and notes, never pixels. A screenshot keeps its marks beside its PNG, as below; a recording keeps them in its own folder, as [Recordings](#recordings) describes. The PNG or video stays the untouched original, and the marks can be edited again at any time.
 
 - **Where:** `<name>.annotations.json` in the same folder as `<name>.png`, for example `Lucid 2027-01-01 at 17.05.03.annotations.json`. Deleting a screenshot from the library moves both to the Trash.
 - **When:** written after every change in the still editor, replacing the file in one step.
@@ -125,4 +125,67 @@ Each kind reads only its own fields; a field that belongs to another kind is ign
 
 Masks are burned into a copy of the pixels before anything else happens, underneath every other mark, whatever their order in `marks`. Every image Lucid makes from a screenshot with marks starts from that copy: the styled PNG export, Copy in the editor, Copy in the library (which then puts only the PNG on the pasteboard, never the original file), the library thumbnail and text reading. So text under a mask cannot appear in any of them (spec section 4.1). The original PNG beside this file keeps its pixels and stays on this Mac.
 
-Timestamps and time ranges, which decision 6 also names, belong to recordings and will come in a later version of this format.
+## Recordings
+
+A recording keeps its marks in `annotations.json` in its own folder, beside `recording.mp4`: the ink, arrows, boxes and highlights drawn over the screen while recording, and the areas to redact picked before recording or in the recording editor afterwards. It is the same format, version 1, with a `video` in place of `image`, and each mark adds when it shows and where the recorded picture sat.
+
+- **When:** written when recording starts (with the areas to redact picked before it), after every mark drawn, when drawing is turned off, when recording stops, and after every change in the recording editor, replacing the file in one step each time. A recording Lucid quit during keeps every mark saved so far.
+- **Clock:** times are seconds of recording time, the clock `recording.mp4`, `audio.m4a` and `cursor.json` use, so a pause removes the same span from the marks as from the picture.
+
+```json
+{
+  "marks" : [
+    {
+      "box" : { "height" : 0.06, "width" : 0.3, "x" : 0.11, "y" : 0.23 },
+      "color" : { "alpha" : 1, "blue" : 0.118, "green" : 0.11, "red" : 0.11 },
+      "id" : "5D1E3B7A-0000-4000-8000-000000000001",
+      "kind" : "mask",
+      "lineWidth" : 0.006,
+      "mask" : "solid",
+      "source" : { "height" : 588, "width" : 900, "x" : 310, "y" : 180 },
+      "start" : 0
+    },
+    {
+      "box" : { "height" : 0.08, "width" : 0.2, "x" : 0.05, "y" : 0.3 },
+      "color" : { "alpha" : 1, "blue" : 0.188, "green" : 0.231, "red" : 1 },
+      "end" : 6.2,
+      "id" : "5D1E3B7A-0000-4000-8000-000000000002",
+      "kind" : "ink",
+      "lineWidth" : 0.006,
+      "points" : [ { "x" : 0.05, "y" : 0.38 }, { "x" : 0.15, "y" : 0.3 }, { "x" : 0.25, "y" : 0.36 } ],
+      "source" : { "height" : 588, "width" : 900, "x" : 310, "y" : 180 },
+      "start" : 2.75
+    },
+    {
+      "box" : { "height" : 0.05, "width" : 0.3, "x" : 0.44, "y" : 0.23 },
+      "color" : { "alpha" : 1, "blue" : 0.118, "green" : 0.11, "red" : 0.11 },
+      "end" : 4,
+      "id" : "5D1E3B7A-0000-4000-8000-000000000003",
+      "kind" : "mask",
+      "lineWidth" : 0.006,
+      "mask" : "pixelate",
+      "start" : 1.5
+    }
+  ],
+  "schema" : "lucid.annotations",
+  "version" : 1,
+  "video" : {
+    "height" : 1176,
+    "name" : "recording.mp4",
+    "width" : 1800
+  }
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `video` | object | The recording the marks belong to: its file `name` in the folder and its size in pixels. |
+| `start` | number | Seconds of recording time at which the mark appears, 0 or more. |
+| `end` | number, optional | Seconds at which it goes, not before `start`. Left out, the mark stays to the end of the recording, as an area redacted from the whole recording does. |
+| `source` | `{x, y, width, height}`, optional | Where the recorded picture sat on screen when the mark was made, in global points from the top-left of the main display, as in `cursor.json`. The mark's positions are fractions of that picture, so they stay on what they point at in the video. For a window recording they follow the window. Left out for a mark drawn on the finished video. |
+
+Every other field is a still mark's. A drawn mark appears when the drag ends and goes when drawing is turned off; one still on screen when recording stops stays to the end.
+
+### Redaction and sharing
+
+`recording.mp4` stays the untouched original on this Mac, like a screenshot's PNG. The files meant for sharing are made from it with the marks burned in, masks first: `keyframes.webp`, made when the recording is saved and made again after every change to the marks, and `export.mp4`, made by Export MP4 in the recording editor. A screen recording often holds one frame for seconds, so the export repeats that frame wherever a mark starts or ends, and each copy carries the marks shown while it is on screen, every mask shown at any moment of it included. A keyframe carries the masks of the frames near its time and the other marks shown at that time. A change to the marks removes an earlier `export.mp4`, so no shared file misses a newer mask. When `annotations.json` is there but cannot be read, no keyframes are made (`recording.json` names them missing), export is refused and the editor leaves the file as it is.

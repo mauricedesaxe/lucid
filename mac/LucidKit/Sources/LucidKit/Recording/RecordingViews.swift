@@ -70,6 +70,21 @@ public struct NewRecordingView: View {
                     if settings.camera { cameraPicker("Camera device") }
                 }
             }
+            if kind != .camera {
+                Section {
+                    LabeledContent("Redact") {
+                        HStack {
+                            Text(redactionSummary).foregroundStyle(.secondary)
+                            Button(settings.redactions.isEmpty ? "Choose Areas…" : "Change…") { Task { await selectRedactions() } }
+                                .disabled(redactionScreen == nil)
+                        }
+                    }
+                } footer: {
+                    Text("Hidden on every frame of the export and its keyframes. While recording, press \(RecordingController.drawShortcut.description) to draw on the screen.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
             if let message = (kind == .camera ? nil : loadError) ?? failureMessage {
                 Section {
                     Label(message, systemImage: "exclamationmark.triangle")
@@ -156,6 +171,33 @@ public struct NewRecordingView: View {
         }
     }
 
+    private var redactionSummary: String {
+        switch settings.redactions.count {
+        case 0: "Nothing"
+        case 1: "1 area"
+        case let count: "\(count) areas"
+        }
+    }
+
+    /// The screen the picked source is on, where areas to redact are chosen.
+    private var redactionScreen: NSScreen? {
+        switch kind {
+        case .display, .region: return NSScreen.screens.first { $0.displayID == displayID }
+        case .window:
+            guard let frame = windows.first(where: { $0.windowID == windowID })?.frame else { return nil }
+            let top = NSScreen.screens.first?.frame.maxY ?? 0
+            let centre = CGPoint(x: frame.midX, y: top - frame.midY)
+            return NSScreen.screens.first { $0.frame.contains(centre) } ?? NSScreen.main
+        case .camera: return nil
+        }
+    }
+
+    private func selectRedactions() async {
+        guard let screen = redactionScreen else { return }
+        if let areas = await RedactionSelector.select(on: screen, keeping: settings.redactions) { settings.redactions = areas }
+        NSApp.activate()
+    }
+
     private func selectRegion() async {
         guard let screen = NSScreen.screens.first(where: { $0.displayID == displayID }) else { return }
         if let rect = await RegionSelector.select(on: screen) { region = rect }
@@ -169,7 +211,10 @@ public struct NewRecordingView: View {
         dismissWindow()
         openWindow(id: SceneID.recordingControls)
         var settings = settings
-        if kind == .camera { settings.camera = false }
+        if kind == .camera {
+            settings.camera = false
+            settings.redactions = []
+        }
         Task { await controller.start(target, settings: settings) }
     }
 }
@@ -213,6 +258,16 @@ public struct RecordingControlsView: View {
                     Label(controller.phase == .paused ? "Resume" : "Pause",
                           systemImage: controller.phase == .paused ? "play.fill" : "pause.fill")
                         .frame(minWidth: 72)
+                }
+                if controller.canDraw {
+                    Button {
+                        controller.toggleDrawing()
+                    } label: {
+                        Label(controller.isDrawing ? "Done" : "Draw", systemImage: controller.isDrawing ? "checkmark" : "pencil.tip")
+                            .frame(minWidth: 64)
+                    }
+                    .help("Draw on the screen (\(RecordingController.drawShortcut.description))")
+                    if controller.isDrawing { DrawingTools(controller: controller) }
                 }
                 Button {
                     Task { await controller.stop() }
@@ -259,6 +314,39 @@ public struct RecordingControlsView: View {
     }
 }
 
+/// The drawing tools and colours, shown in the controls while the overlay is on.
+private struct DrawingTools: View {
+    @Bindable var controller: RecordingController
+
+    var body: some View {
+        Picker("Tool", selection: $controller.drawTool) {
+            ForEach(MarkTool.live) { tool in
+                Image(systemName: tool.systemImage).help(tool.title).tag(tool)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        HStack(spacing: 4) {
+            ForEach(Array(MarkPalette.colors.prefix(5).enumerated()), id: \.offset) { index, color in
+                Button {
+                    controller.drawColor = color
+                } label: {
+                    Circle()
+                        .fill(Color(cgColor: color.cgColor))
+                        .frame(width: 16, height: 16)
+                        .overlay(Circle().stroke(Color.primary, lineWidth: controller.drawColor == color ? 2 : 0))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(MarkPalette.names[index])
+            }
+        }
+        if let failure = controller.marksFailure {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(failure)
+        }
+    }
+}
+
 /// Keeps the controls window at the top centre of the recorded display, above other windows.
 private struct WindowPlacer: NSViewRepresentable {
     let displayID: CGDirectDisplayID?
@@ -281,6 +369,8 @@ private struct WindowPlacer: NSViewRepresentable {
 /// One recording in the library.
 struct RecordingRow: View {
     let recording: LibraryRecording
+    /// Opens the recording to redact and export it.
+    let edit: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -294,6 +384,7 @@ struct RecordingRow: View {
             }
             Spacer()
             Button("Play") { NSWorkspace.shared.open(recording.video) }
+            Button("Redact and Export…", action: edit)
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([recording.video]) }
         }
         .padding(.vertical, 4)

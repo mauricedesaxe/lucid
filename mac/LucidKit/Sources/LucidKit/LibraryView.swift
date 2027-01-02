@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The library window: every saved screenshot and recording, newest first. Screenshots have style,
-/// copy, reveal and delete; recordings have play and reveal.
+/// copy, reveal and delete; recordings have play, redact and export, and reveal.
 public struct LibraryView: View {
     let screenshots: ScreenshotController
     let recordings: RecordingController?
@@ -41,7 +41,7 @@ public struct LibraryView: View {
                                     }
                                 }
                         case .recording(let recording):
-                            RecordingRow(recording: recording)
+                            RecordingRow(recording: recording) { screenshots.openRecordingEditor(for: recording) }
                         }
                     }
                     // A new capture is inserted above the rows in view; scroll up so it shows.

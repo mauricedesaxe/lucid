@@ -1,4 +1,5 @@
 import AVFoundation
+import Carbon.HIToolbox
 import Observation
 import ScreenCaptureKit
 
@@ -11,6 +12,9 @@ public struct RecordingSettings: Sendable, Equatable {
     public var camera = false
     /// The camera to record, beside the screen or alone; nil for the Mac's default camera.
     public var cameraID: String?
+    /// Areas to redact from the whole recording, in global points from the top-left of the main
+    /// display, picked before it starts.
+    public var redactions: [CGRect] = []
 
     public init() {}
 }
@@ -47,6 +51,16 @@ public final class RecordingController {
     public private(set) var displayID: CGDirectDisplayID?
     /// Goes up each time a recording lands in the library.
     public private(set) var libraryVersion = 0
+    /// True while the drawing overlay is over the recorded display.
+    public private(set) var isDrawing = false
+    /// What a drag on the overlay draws, and in which colour.
+    public var drawTool = MarkTool.ink
+    public var drawColor = MarkPalette.colors[0]
+    /// Why the marks could not be saved, when the last save failed.
+    public private(set) var marksFailure: String?
+
+    /// Turns the drawing overlay on and off while recording.
+    public static let drawShortcut = Shortcut(keyCode: UInt32(kVK_ANSI_7), modifiers: [.command, .shift])
 
     public let library: RecordingLibrary
     /// Brings the library window forward; the app sets it, since that window belongs to screenshots.
@@ -55,6 +69,8 @@ public final class RecordingController {
     private var pointer: PointerMonitor?
     private var ticker: Task<Void, Never>?
     private let preview = CameraPreview()
+    private let overlay = InkOverlay()
+    @ObservationIgnored private var drawHotKey: GlobalHotKey?
 
     /// One recording's captures and where it is saved. Exactly one of `screen` and a camera-only
     /// `camera` writes recording.mp4; a camera beside the screen writes camera.mp4.
@@ -65,13 +81,22 @@ public final class RecordingController {
         let folder: URL
         let createdAt: Date
         let target: RecordingManifest.Target
+        /// Marks drawn while recording and areas to redact; nil for a camera-only recording.
+        let marks: LiveMarks?
+        /// Where the recorded picture is on screen now, in global points.
+        let source: () -> CGRect?
 
-        init(screen: ScreenRecorder?, camera: CameraRecorder?, folder: URL, createdAt: Date, target: RecordingManifest.Target) {
+        init(
+            screen: ScreenRecorder?, camera: CameraRecorder?, folder: URL, createdAt: Date, target: RecordingManifest.Target,
+            marks: LiveMarks? = nil, source: @escaping () -> CGRect? = { nil }
+        ) {
             self.screen = screen
             self.camera = camera
             self.folder = folder
             self.createdAt = createdAt
             self.target = target
+            self.marks = marks
+            self.source = source
             clock = RecordingClock(tracks: [screen, camera].compactMap { $0 })
         }
 
@@ -128,6 +153,7 @@ public final class RecordingController {
                 self.pointer = pointer
             }
             phase = .recording
+            if capture.marks != nil { registerDrawShortcut() }
             ticker = Task { [weak self] in
                 while !Task.isCancelled {
                     self?.tick()
@@ -171,6 +197,18 @@ public final class RecordingController {
                 size: resolved.size, frameRate: settings.frameRate, systemAudio: settings.systemAudio,
                 microphone: settings.microphone)
             let manifestTarget = RecordingManifest.Target(kind: target.kind, name: resolved.name)
+            let screenRect = resolved.screenRect
+            let source: () -> CGRect? = if case .window(let id) = target {
+                { currentWindowFrame(id) ?? screenRect }
+            } else {
+                { screenRect }
+            }
+            // The areas to redact are saved before anything is captured, so keyframes made even
+            // after a quit hide them.
+            let marks = try LiveMarks(
+                folder: folder,
+                video: AnnotatedVideo(name: RecordingPackager.videoFile, width: options.size.width, height: options.size.height),
+                redactions: Self.redactionMarks(settings.redactions, over: screenRect))
             try RecordingSession(
                 createdAt: createdAt, target: manifestTarget, options: options,
                 camera: camera.map { .init(device: $0.deviceName, options: $0.writer.options) }
@@ -183,12 +221,63 @@ public final class RecordingController {
                 onStoppedBySystem: { [weak self] in Task { @MainActor in await self?.stop() } },
                 onFailure: onFailure)
             try await screen.start()
-            return Capture(screen: screen, camera: camera, folder: folder, createdAt: createdAt, target: manifestTarget)
+            return Capture(
+                screen: screen, camera: camera, folder: folder, createdAt: createdAt, target: manifestTarget, marks: marks,
+                source: source)
         } catch {
             _ = try? await camera?.stop(at: .hostNow)
             try? FileManager.default.removeItem(at: folder)
             throw error
         }
+    }
+
+    /// Solid masks for the whole recording over the parts of `areas` inside the recorded picture.
+    static func redactionMarks(_ areas: [CGRect], over picture: CGRect) -> [TimedMark] {
+        let source = SourceRect(picture)
+        return areas.compactMap { area in
+            source.normalized(area).map { rect in
+                TimedMark(mark: StillMark(shape: .mask(rect, .solid), color: RGBA(hex: 0x1C1C1E)), start: 0, source: source)
+            }
+        }
+    }
+
+    /// Turns the drawing overlay on or off. Turning it off ends every mark on it at this moment
+    /// of the recording.
+    public func toggleDrawing() {
+        guard phase == .recording || phase == .paused, let capture, let marks = capture.marks else { return }
+        if overlay.isShown {
+            overlay.hide()
+            marks.hideAll(at: recordingTime(capture))
+            isDrawing = false
+        } else {
+            let screen = NSScreen.screens.first { $0.displayID == displayID } ?? NSScreen.main
+            guard let screen else { return }
+            overlay.show(
+                on: screen, tool: { [weak self] in self?.drawTool ?? .ink },
+                color: { [weak self] in self?.drawColor ?? MarkPalette.colors[0] }, source: capture.source
+            ) { [weak self, weak capture] mark, source in
+                guard let self, let capture, let marks = capture.marks else { return }
+                marks.add(mark, at: self.recordingTime(capture), source: source)
+                self.marksFailure = marks.saveFailure
+                self.overlay.showMarks(marks.shown)
+            }
+            isDrawing = true
+        }
+        marksFailure = marks.saveFailure
+    }
+
+    /// True when the recording has a screen to draw on.
+    public var canDraw: Bool { capture?.marks != nil }
+
+    /// Seconds recorded by now, pauses left out: where a mark drawn now lands in the video.
+    private func recordingTime(_ capture: Capture) -> Double {
+        capture.clock.timeline?.elapsed(at: .hostNow).seconds ?? 0
+    }
+
+    private func registerDrawShortcut() {
+        let hotKey = drawHotKey ?? GlobalHotKey { [weak self] in self?.toggleDrawing() }
+        drawHotKey = hotKey
+        hotKey.register(Self.drawShortcut)
     }
 
     public func togglePause() {
@@ -224,6 +313,8 @@ public final class RecordingController {
         phase = .saving
         let events = pointer?.stop() ?? CursorEvents()
         let typingAvailable = pointer?.typingAvailable ?? false
+        // Marks still on the overlay stay to the end of the recording.
+        capture.marks?.save()
         reset()
         var reason = stoppedEarly
         do {
@@ -299,6 +390,9 @@ public final class RecordingController {
         ticker = nil
         capture = nil
         preview.close()
+        overlay.hide()
+        isDrawing = false
+        drawHotKey?.register(nil)
         // Stopping removes the typing tap, which must not outlive the monitor it reports to.
         _ = pointer?.stop()
         pointer = nil
