@@ -70,21 +70,7 @@ public struct NewRecordingView: View {
                     if settings.camera { cameraPicker("Camera device") }
                 }
             }
-            if kind != .camera {
-                Section {
-                    LabeledContent("Redact") {
-                        HStack {
-                            Text(redactionSummary).foregroundStyle(.secondary)
-                            Button(settings.redactions.isEmpty ? "Choose Areas…" : "Change…") { Task { await selectRedactions() } }
-                                .disabled(redactionScreen == nil)
-                        }
-                    }
-                } footer: {
-                    Text("Hidden on every frame of the export and its keyframes. While recording, press \(RecordingController.drawShortcut.description) to draw on the screen.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            if kind != .camera { redactSection }
             if let message = (kind == .camera ? nil : loadError) ?? failureMessage {
                 Section {
                     Label(message, systemImage: "exclamationmark.triangle")
@@ -100,7 +86,9 @@ public struct NewRecordingView: View {
                     Spacer()
                     Button("Record") { record() }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(target == nil || (settings.camera && kind != .camera && cameras.isEmpty) || controller.phase.isBusy)
+                        .disabled(
+                            target == nil || (settings.camera && kind != .camera && cameras.isEmpty)
+                                || controller.phase.isBusy)
                 }
             }
         }
@@ -114,6 +102,27 @@ public struct NewRecordingView: View {
             if kind != .camera { await load() }
         }
         .onAppear { NSApp.activate() }
+    }
+
+    /// Areas hidden on every exported frame, chosen before recording.
+    private var redactSection: some View {
+        Section {
+            LabeledContent("Redact") {
+                HStack {
+                    Text(redactionSummary).foregroundStyle(.secondary)
+                    Button(settings.redactions.isEmpty ? "Choose Areas…" : "Change…") {
+                        Task { await selectRedactions() }
+                    }
+                    .disabled(redactionScreen == nil)
+                }
+            }
+        } footer: {
+            Text(
+                "Hidden on every frame of the export and its keyframes. While recording, press \(RecordingController.drawShortcut.description) to draw on the screen."
+            )
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
     }
 
     private func cameraPicker(_ title: String) -> some View {
@@ -194,7 +203,9 @@ public struct NewRecordingView: View {
 
     private func selectRedactions() async {
         guard let screen = redactionScreen else { return }
-        if let areas = await RedactionSelector.select(on: screen, keeping: settings.redactions) { settings.redactions = areas }
+        if let areas = await RedactionSelector.select(on: screen, keeping: settings.redactions) {
+            settings.redactions = areas
+        }
         NSApp.activate()
     }
 
@@ -255,16 +266,21 @@ public struct RecordingControlsView: View {
                 Button {
                     controller.togglePause()
                 } label: {
-                    Label(controller.phase == .paused ? "Resume" : "Pause",
-                          systemImage: controller.phase == .paused ? "play.fill" : "pause.fill")
-                        .frame(minWidth: 72)
+                    Label(
+                        controller.phase == .paused ? "Resume" : "Pause",
+                        systemImage: controller.phase == .paused ? "play.fill" : "pause.fill"
+                    )
+                    .frame(minWidth: 72)
                 }
                 if controller.canDraw {
                     Button {
                         controller.toggleDrawing()
                     } label: {
-                        Label(controller.isDrawing ? "Done" : "Draw", systemImage: controller.isDrawing ? "checkmark" : "pencil.tip")
-                            .frame(minWidth: 64)
+                        Label(
+                            controller.isDrawing ? "Done" : "Draw",
+                            systemImage: controller.isDrawing ? "checkmark" : "pencil.tip"
+                        )
+                        .frame(minWidth: 64)
                     }
                     .help("Draw on the screen (\(RecordingController.drawShortcut.description))")
                     if controller.isDrawing { DrawingTools(controller: controller) }
@@ -384,7 +400,7 @@ struct RecordingRow: View {
             }
             Spacer()
             Button("Play") { NSWorkspace.shared.open(recording.video) }
-            Button("Redact and Export…", action: edit)
+            Button("Open in Studio…", action: edit)
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([recording.video]) }
         }
         .padding(.vertical, 4)
@@ -394,11 +410,13 @@ struct RecordingRow: View {
 
     private var summary: String {
         let manifest = recording.manifest
-        let parts = [
-            manifest.target.name,
-            RecordingControlsView.clock(manifest.duration),
-            "\(manifest.video.width) × \(manifest.video.height) at \(manifest.video.frameRate) fps",
-        ] + (manifest.camera == nil ? [] : ["With camera"]) + (manifest.stoppedEarly == nil ? [] : ["Stopped early"])
+        let parts =
+            [
+                manifest.target.name,
+                RecordingControlsView.clock(manifest.duration),
+                "\(manifest.video.width) × \(manifest.video.height) at \(manifest.video.frameRate) fps",
+            ] + (manifest.camera == nil ? [] : ["With camera"])
+            + (manifest.stoppedEarly == nil ? [] : ["Stopped early"])
         return parts.joined(separator: " · ")
     }
 }
