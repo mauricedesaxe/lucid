@@ -55,10 +55,14 @@ final class VideoLane: ExportLane, @unchecked Sendable {
     let output: AVAssetReaderTrackOutput
     let adaptor: AVAssetWriterInputPixelBufferAdaptor
     let annotations: RecordingAnnotations?
+    /// Which frames of sped-up sections to leave out; nil keeps every frame.
+    var spedUp: SpedUpFrames?
     let end: Double
     let progress: @Sendable (Double) -> Void
-    /// The frame read last, written once the next one's time is known.
+    /// The frame kept last, written once the next kept one's time is known.
     var pending: CMSampleBuffer?
+    /// The frame read last when it was left out, written after all when the next frame says so.
+    var dropped: CMSampleBuffer?
     /// Copies of the last frame still to write: when each starts and the span whose marks it shows.
     var queued: [(sample: CMSampleBuffer, time: CMTime, from: Double, to: Double)] = []
     /// Set once the reader has no more frames.
@@ -66,11 +70,13 @@ final class VideoLane: ExportLane, @unchecked Sendable {
 
     init(
         output: AVAssetReaderTrackOutput, input: AVAssetWriterInput, adaptor: AVAssetWriterInputPixelBufferAdaptor,
-        annotations: RecordingAnnotations?, end: Double, progress: @escaping @Sendable (Double) -> Void
+        annotations: RecordingAnnotations?, spedUp: SpedUpFrames?, end: Double,
+        progress: @escaping @Sendable (Double) -> Void
     ) {
         self.output = output
         self.adaptor = adaptor
         self.annotations = annotations
+        self.spedUp = spedUp
         self.end = end
         self.progress = progress
         super.init(input: input, label: "video")
@@ -84,6 +90,23 @@ final class VideoLane: ExportLane, @unchecked Sendable {
             }
             if readAll { return true }
             let next = output.copyNextSampleBuffer()
+            if let next {
+                switch spedUp?.choose(next.presentationTimeStamp.seconds) ?? .keep {
+                case .drop:
+                    dropped = next
+                    continue
+                case .keepAfterPrevious:
+                    if let frame = pending, let dropped {
+                        queue(frame, until: dropped.presentationTimeStamp.seconds)
+                        pending = dropped
+                    }
+                case .keep: break
+                }
+                dropped = nil
+            } else if let frame = pending, let dropped, spedUp?.keepsLast(until: end) == true {
+                queue(frame, until: dropped.presentationTimeStamp.seconds)
+                pending = dropped
+            }
             if let frame = pending {
                 queue(frame, until: next?.presentationTimeStamp.seconds ?? end)
             }

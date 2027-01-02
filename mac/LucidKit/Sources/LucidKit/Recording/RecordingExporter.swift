@@ -6,8 +6,8 @@ import Foundation
 /// Writes `export.mp4`, the recording meant for sharing: every frame of recording.mp4 with the masks shown at its
 /// time burned in first and the other marks drawn over them, and the sound copied as it is. When the recording has
 /// a studio edit (project.json), the export plays that edit: trimmed and cut parts left out, sped-up sections
-/// faster, and each mark shown wherever the output plays a moment it shows at. recording.mp4 stays the untouched
-/// original on this Mac.
+/// faster with one frame kept per frame of the recording's frame rate, and each mark shown wherever the output
+/// plays a moment it shows at. recording.mp4 stays the untouched original on this Mac.
 public enum RecordingExporter {
     public static let exportFile = "export.mp4"
     /// Where the export is written until it is complete, so a failed or stopped export leaves no export.mp4.
@@ -73,13 +73,16 @@ public enum RecordingExporter {
             if edit == .none {
                 try await ExportJob(
                     asset: source, destination: partial, annotations: annotations, decodesSound: false,
-                    progress: progress
+                    spedUp: nil, progress: progress
                 ).run()
             } else {
                 let map = StudioTimeMap(edit: edit, duration: duration)
+                let marks = annotations.map(map.mapped)
                 try await ExportJob(
                     asset: try await StudioComposition.make(from: source, map: map), destination: partial,
-                    annotations: annotations.map(map.mapped), decodesSound: true, progress: progress
+                    annotations: marks, decodesSound: true,
+                    spedUp: frameRate(in: folder).flatMap { SpedUpFrames(map: map, frameRate: $0, marks: marks) },
+                    progress: progress
                 ).run()
             }
             try? FileManager.default.removeItem(at: output)
@@ -89,6 +92,16 @@ public enum RecordingExporter {
             throw error
         }
         return output
+    }
+
+    /// The frame rate the recording in `folder` was captured at, as recording.json gives it; nil without one, and
+    /// the export then keeps every frame of a sped-up section.
+    static func frameRate(in folder: URL) -> Double? {
+        guard let data = try? Data(contentsOf: folder.appending(path: RecordingManifest.fileName)),
+            let manifest = try? RecordingManifest.decoder().decode(RecordingManifest.self, from: data),
+            manifest.video.frameRate > 0
+        else { return nil }
+        return Double(manifest.video.frameRate)
     }
 
     /// Seconds from the start of `asset` to the end of its picture or sound, whichever is later.
@@ -177,22 +190,25 @@ public enum RecordingExporter {
 
 /// One export: reads the recording, renders each frame once the next frame's time says how long it shows, and
 /// writes the frames and the sound to a fast-start MP4. The sound is copied as it is, or decoded and encoded again
-/// when `decodesSound` is set, as an edit's sped-up sections and joins need.
+/// when `decodesSound` is set, as an edit's sped-up sections and joins need. `spedUp` leaves out the frames of
+/// sped-up sections the output's frame rate cannot show.
 private final class ExportJob: @unchecked Sendable {
     let asset: AVAsset
     let destination: URL
     let annotations: RecordingAnnotations?
     let decodesSound: Bool
+    let spedUp: SpedUpFrames?
     let progress: @Sendable (Double) -> Void
 
     init(
         asset: AVAsset, destination: URL, annotations: RecordingAnnotations?, decodesSound: Bool,
-        progress: @escaping @Sendable (Double) -> Void
+        spedUp: SpedUpFrames?, progress: @escaping @Sendable (Double) -> Void
     ) {
         self.asset = asset
         self.destination = destination
         self.annotations = annotations
         self.decodesSound = decodesSound
+        self.spedUp = spedUp
         self.progress = progress
     }
 
@@ -298,7 +314,8 @@ private final class ExportJob: @unchecked Sendable {
         writer.startSession(atSourceTime: .zero)
 
         let video = VideoLane(
-            output: videoOut, input: videoIn, adaptor: adaptor, annotations: annotations, end: end, progress: progress)
+            output: videoOut, input: videoIn, adaptor: adaptor, annotations: annotations, spedUp: spedUp, end: end,
+            progress: progress)
         let sounds = audio.enumerated().map { index, lane in
             AudioLane(output: lane.0, input: lane.1, label: "audio\(index)")
         }
