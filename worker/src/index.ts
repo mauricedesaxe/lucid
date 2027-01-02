@@ -1,4 +1,5 @@
 import { Status, apiHeaders } from "./http";
+import { serveMcp } from "./processing/mcp";
 import { serveOwner } from "./owner";
 import { notFoundPage } from "./pages";
 import { notFoundInit, serveShare } from "./share";
@@ -9,6 +10,7 @@ export default {
   async fetch(request, env): Promise<Response> {
     const { pathname } = new URL(request.url);
 
+    if (pathname === "/mcp") return serveMcp(request, env);
     if (pathname === "/api" || pathname.startsWith("/api/")) return serveOwner(request, env);
 
     if (request.method !== "GET" && request.method !== "HEAD") {

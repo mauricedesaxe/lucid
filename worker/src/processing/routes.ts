@@ -3,7 +3,7 @@ import { type OwnerRequest, type Route, findCapture, notFoundBody, notFoundInit,
 import { Status, apiInit } from "../http";
 import { checkModel } from "./check";
 import { EndpointError } from "./gemini";
-import { type Job, type RevisionRef, type RunParams, deleteJobStatements, failStart, findJob, openJob, restartJob, resultsOf } from "./jobs";
+import { type Job, type ProcessingRoute, type RevisionRef, type RunParams, deleteJobStatements, failStart, findJob, openJob, restartJob, resultsOf } from "./jobs";
 import { type KeyframeSheet, resultSchemas } from "./results";
 import { canSeal, defaultEndpoint, loadSettings, modelId, saveSettings, setCap, storedSettings, usd } from "./settings";
 import { costMicros, defaultDailyCapMicros, microsPerUsd, record, spentToday } from "./spend";
@@ -95,16 +95,18 @@ export async function startRun(env: Cloudflare.Env, params: RunParams): Promise<
   }
 }
 
-// Called once a revision completes: opens its job and starts processing when the model is set up.
-export async function processCompleted(env: Cloudflare.Env, ref: RevisionRef, keyframes: KeyframeSheet | undefined): Promise<Job> {
-  const configured = (await loadSettings(env)) !== undefined;
-  const job = await openJob(env, ref, { keyframes, configured });
+type Completed = { keyframes?: KeyframeSheet; route: ProcessingRoute };
+
+// Completion starts a configured Route A Workflow or leaves a Route B job for a host to claim.
+export async function processCompleted(env: Cloudflare.Env, ref: RevisionRef, { keyframes, route }: Completed): Promise<Job> {
+  const configured = route === "a" && (await loadSettings(env)) !== undefined;
+  const job = await openJob(env, ref, { keyframes, configured, route });
   if (job.state === "queued") await startRun(env, { ...ref, runId: job.runId });
   return (await findJob(env, ref)) ?? job;
 }
 
 function shownJob(job: Job) {
-  return { state: job.state, reason: job.reason, updatedAt: job.updatedAt };
+  return { route: job.route, state: job.state, reason: job.reason, updatedAt: job.updatedAt };
 }
 
 type RevisionPath = { captureId: string; rawRevision: string };
@@ -130,13 +132,13 @@ async function showProcessing({ env, params: [captureId = "", rawRevision = ""] 
 async function restart({ env, params: [captureId = "", rawRevision = ""] }: OwnerRequest): Promise<Response> {
   const ref = await revisionRef(env, { captureId, rawRevision });
   if (ref === undefined) return Response.json(notFoundBody, notFoundInit);
-  if ((await loadSettings(env)) === undefined) return Response.json({ error: "Set up processing first" }, apiInit(Status.conflict));
+  if ((await findJob(env, ref))?.route !== "b" && (await loadSettings(env)) === undefined) return Response.json({ error: "Set up processing first" }, apiInit(Status.conflict));
   const runId = await restartJob(env, ref);
   const job = await findJob(env, ref);
   if (runId === undefined || job === undefined) {
     return Response.json({ error: `Only a stopped job, or one superseded by a revision since deleted, starts again; this one is ${job?.state ?? "missing"}` }, apiInit(Status.conflict));
   }
-  await startRun(env, { ...ref, runId });
+  if (job.route === "a") await startRun(env, { ...ref, runId });
   const started = (await findJob(env, ref)) ?? job;
   return Response.json({ captureId, revision: ref.revision, ...shownJob(started) }, apiInit(Status.created));
 }

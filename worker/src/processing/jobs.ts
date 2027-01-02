@@ -2,32 +2,34 @@ import { z } from "zod";
 import { TokenBytes, randomToken } from "../tokens";
 import { type KeyframeSheet, type Operation, keyframeSheet, operations } from "./results";
 
-// One processing job per completed revision, and the rule that keeps its results right: a result
-// is stored only while its run is the job's current run and the job is running, and only the first
-// result of each revision and operation is kept. A retry starts a new run, so a late answer from an
-// earlier run is refused; a newer revision supersedes an unfinished job and deleting a revision
-// deletes its results and leaves a tombstone, so neither can gain a result afterwards. Every check
-// is part of the same D1 statement as the write it guards.
+// Each revision and operation keeps only its first result, from the current running Workflow
+// or a live subscription lease. Retries replace the run, newer revisions supersede unfinished
+// jobs, and deletion leaves a tombstone. D1 checks these conditions in the write itself.
 
 export type RevisionRef = { captureId: string; revision: number };
 
 export type RunParams = RevisionRef & { runId: string };
 
-export const jobStates = ["queued", "running", "done", "failed", "offline", "over_cap", "unconfigured", "superseded", "deleted"] as const;
+export const jobStates = ["queued", "running", "pending_mcp", "leased_mcp", "silent", "unsupported", "done", "failed", "offline", "over_cap", "unconfigured", "superseded", "deleted"] as const;
 
 export const jobState = z.enum(jobStates);
 
 export type JobState = z.infer<typeof jobState>;
 
 // A job in one of these stopped before finishing and can be started again.
-export const restartable: readonly JobState[] = ["failed", "offline", "over_cap", "unconfigured"];
+export const restartable: readonly JobState[] = ["failed", "offline", "over_cap", "unconfigured", "silent", "unsupported"];
 
-const unfinished: readonly JobState[] = ["queued", "running", ...restartable];
+const unfinished: readonly JobState[] = ["queued", "running", "pending_mcp", "leased_mcp", ...restartable];
 
 // How a run stops short of done.
 export type StopState = "failed" | "offline" | "over_cap" | "unconfigured";
 
+export const processingRoute = z.enum(["a", "b"]);
+
+export type ProcessingRoute = z.infer<typeof processingRoute>;
+
 const jobRow = z.object({
+  route: processingRoute,
   capture_id: z.string(),
   revision: z.number().int(),
   run_id: z.string(),
@@ -38,7 +40,7 @@ const jobRow = z.object({
   updated_at: z.string(),
 });
 
-export type Job = { runId: string; state: JobState; reason: string | null; keyframes: KeyframeSheet | undefined; updatedAt: string };
+export type Job = { route: ProcessingRoute; runId: string; state: JobState; reason: string | null; keyframes: KeyframeSheet | undefined; updatedAt: string };
 
 const resultRow = z.object({ operation: z.enum(operations), run_id: z.string(), result: z.string(), model: z.string(), cost_micros: z.number().int(), created_at: z.string() });
 
@@ -71,47 +73,54 @@ function keyframesOf(value: string | null): KeyframeSheet | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
+// Expiry makes a job immediately available, even before another host claims it.
+const visibleJob = `SELECT *, CASE WHEN state = 'leased_mcp' AND lease_until <= unixepoch()
+  THEN 'pending_mcp' ELSE state END AS visible_state FROM processing_jobs`;
+
+const shownRow = jobRow.extend({ visible_state: jobState });
+
 export async function findJob(env: Cloudflare.Env, { captureId, revision }: RevisionRef): Promise<Job | undefined> {
-  const row = await env.DB.prepare("SELECT * FROM processing_jobs WHERE capture_id = ?1 AND revision = ?2").bind(captureId, revision).first();
+  const row = await env.DB.prepare(`${visibleJob} WHERE capture_id = ?1 AND revision = ?2`).bind(captureId, revision).first();
   if (row === null) return undefined;
-  const job = jobRow.parse(row);
-  return { runId: job.run_id, state: job.state, reason: job.reason, keyframes: keyframesOf(job.keyframes), updatedAt: job.updated_at };
+  const job = shownRow.parse(row);
+  return { route: job.route, runId: job.run_id, state: job.visible_state, reason: job.reason, keyframes: keyframesOf(job.keyframes), updatedAt: job.updated_at };
 }
 
 export async function jobsOf(env: Cloudflare.Env, captureId: string): Promise<Map<number, JobState>> {
-  const rows = await env.DB.prepare("SELECT * FROM processing_jobs WHERE capture_id = ?1").bind(captureId).all();
-  return new Map(z.array(jobRow).parse(rows.results).map((row) => [row.revision, row.state]));
+  const rows = await env.DB.prepare(`${visibleJob} WHERE capture_id = ?1`).bind(captureId).all();
+  return new Map(z.array(shownRow).parse(rows.results).map((row) => [row.revision, row.visible_state]));
 }
 
-type Opening = { keyframes: KeyframeSheet | undefined; configured: boolean };
+type Opening = { route?: ProcessingRoute; keyframes: KeyframeSheet | undefined; configured: boolean };
 
 // Opens the job of a revision that just completed, and supersedes every older revision's
 // unfinished job. A revision completed after a newer one is superseded from the start. Answers the
 // run to start when the job is queued.
-export async function openJob(env: Cloudflare.Env, ref: RevisionRef, { keyframes, configured }: Opening): Promise<Job> {
+export async function openJob(env: Cloudflare.Env, ref: RevisionRef, { keyframes, configured, route = "a" }: Opening): Promise<Job> {
   const { captureId, revision } = ref;
   const runId = newRunId(ref);
   const at = new Date().toISOString();
   const [, , row] = await env.DB.batch([
     env.DB.prepare(
-      `UPDATE processing_jobs SET state = 'superseded', reason = 'A newer revision was completed', updated_at = ?3
+      `UPDATE processing_jobs SET state = 'superseded', reason = 'A newer revision was completed', updated_at = ?3, lease_hash = NULL, lease_host = NULL, lease_until = NULL
        WHERE capture_id = ?1 AND revision < ?2 AND state IN (${unfinishedSql})`,
     ).bind(captureId, revision, at),
     env.DB.prepare(
-      `INSERT INTO processing_jobs (capture_id, revision, run_id, state, reason, keyframes, created_at, updated_at)
+      `INSERT INTO processing_jobs (capture_id, revision, run_id, state, reason, keyframes, created_at, updated_at, route)
        VALUES (?1, ?2, ?3,
          CASE WHEN EXISTS (SELECT 1 FROM revisions WHERE capture_id = ?1 AND number > ?2) THEN 'superseded'
-              WHEN ?4 THEN 'queued' ELSE 'unconfigured' END,
+              WHEN ?7 = 'b' THEN 'pending_mcp' WHEN ?4 THEN 'queued' ELSE 'unconfigured' END,
          CASE WHEN EXISTS (SELECT 1 FROM revisions WHERE capture_id = ?1 AND number > ?2) THEN 'A newer revision was completed'
-              WHEN ?4 THEN NULL ELSE 'Processing is not set up' END,
-         ?5, ?6, ?6)
+              WHEN ?7 = 'b' OR ?4 THEN NULL ELSE 'Processing is not set up' END,
+         ?5, ?6, ?6, ?7)
        ON CONFLICT (capture_id, revision) DO UPDATE SET run_id = excluded.run_id, state = excluded.state, reason = excluded.reason,
+         route = excluded.route, lease_hash = NULL, lease_host = NULL, lease_until = NULL,
          keyframes = excluded.keyframes, created_at = excluded.created_at, updated_at = excluded.updated_at`,
-    ).bind(captureId, revision, runId, configured ? 1 : 0, keyframes === undefined ? null : JSON.stringify(keyframes), at),
+    ).bind(captureId, revision, runId, configured ? 1 : 0, keyframes === undefined ? null : JSON.stringify(keyframes), at, route),
     env.DB.prepare("SELECT * FROM processing_jobs WHERE capture_id = ?1 AND revision = ?2").bind(captureId, revision),
   ]);
   const job = jobRow.parse(row?.results[0]);
-  return { runId: job.run_id, state: job.state, reason: job.reason, keyframes, updatedAt: job.updated_at };
+  return { route: job.route, runId: job.run_id, state: job.state, reason: job.reason, keyframes, updatedAt: job.updated_at };
 }
 
 // Starts a stopped job again under a new run, or a superseded one once no newer revision remains
@@ -120,7 +129,7 @@ export async function openJob(env: Cloudflare.Env, ref: RevisionRef, { keyframes
 export async function restartJob(env: Cloudflare.Env, ref: RevisionRef): Promise<string | undefined> {
   const runId = newRunId(ref);
   const row = await env.DB.prepare(
-    `UPDATE processing_jobs SET run_id = ?3, state = 'queued', reason = NULL, updated_at = ?4
+    `UPDATE processing_jobs SET run_id = ?3, state = CASE route WHEN 'b' THEN 'pending_mcp' ELSE 'queued' END, reason = NULL, updated_at = ?4
      WHERE capture_id = ?1 AND revision = ?2
        AND (state IN (${restartableSql})
          OR (state = 'superseded' AND NOT EXISTS (SELECT 1 FROM revisions WHERE capture_id = ?1 AND number > ?2)))
@@ -217,7 +226,7 @@ export function deleteJobStatements(env: Cloudflare.Env, ref: RevisionRef): D1Pr
       `INSERT INTO processing_jobs (capture_id, revision, run_id, state, reason, keyframes, created_at, updated_at)
        SELECT ?1, ?2, ?3, 'deleted', 'The revision was deleted', NULL, ?4, ?4 WHERE ${gone}
        ON CONFLICT (capture_id, revision) DO UPDATE SET run_id = excluded.run_id, state = 'deleted', reason = excluded.reason,
-         keyframes = NULL, updated_at = excluded.updated_at`,
+         keyframes = NULL, lease_hash = NULL, lease_host = NULL, lease_until = NULL, updated_at = excluded.updated_at`,
     ).bind(captureId, revision, newRunId(ref), new Date().toISOString()),
   ];
 }

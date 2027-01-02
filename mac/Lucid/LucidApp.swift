@@ -1,11 +1,31 @@
 import LucidKit
 import SwiftUI
 
+@MainActor
+private final class LucidDelegate: NSObject, NSApplicationDelegate {
+    let subscriptions = SubscriptionHost()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        subscriptions.resume()
+    }
+}
+
 @main
+private enum LucidMain {
+    @MainActor static func main() {
+        if CommandLine.arguments.dropFirst() == [CodexAudio.flag] {
+            do { try CodexAudio.serve() } catch { exit(EXIT_FAILURE) }
+        } else {
+            LucidApp.main()
+        }
+    }
+}
+
 struct LucidApp: App {
     @State private var permissions = PermissionsModel.live()
     @State private var screenshots: ScreenshotController
     @State private var recording: RecordingController
+    @NSApplicationDelegateAdaptor(LucidDelegate.self) private var delegate
     private let welcome = WelcomeStore()
 
     var body: some Scene {
@@ -34,7 +54,7 @@ struct LucidApp: App {
         .defaultLaunchBehavior(.suppressed)
 
         Settings {
-            SettingsView(model: permissions, screenshots: screenshots)
+            SettingsView(model: permissions, screenshots: screenshots, subscriptions: delegate.subscriptions)
         }
     }
 

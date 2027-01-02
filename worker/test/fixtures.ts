@@ -11,7 +11,7 @@ export const ownerToken = "lucid-test-owner-token-00000000000000000000";
 export async function resetStorage(): Promise<void> {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
   await env.DB.batch(
-    ["processing_results", "processing_jobs", "processing_spend", "processing_settings", "revision_files", "uploads", "grants", "revisions", "captures"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
+    ["subscription_hosts", "processing_results", "processing_jobs", "processing_spend", "processing_settings", "revision_files", "uploads", "grants", "revisions", "captures"].map((table) => env.DB.prepare(`DELETE FROM ${table}`)),
   );
   const listed = await env.MEDIA.list();
   if (listed.objects.length > 0) await env.MEDIA.delete(listed.objects.map((o) => o.key));

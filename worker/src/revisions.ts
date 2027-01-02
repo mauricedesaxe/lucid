@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { type OwnerRequest, type Route, findCapture, notFoundBody, notFoundInit, readBody, revisionNumber } from "./api";
 import { Status, apiInit } from "./http";
+import { processingRoute } from "./processing/jobs";
 import { processCompleted } from "./processing/routes";
 import { keyframeSheet } from "./processing/results";
 import { revisionFile, staleBefore } from "./uploads";
@@ -12,7 +13,7 @@ type RevisionRef = { captureId: string; revision: number };
 const completeRevisionPath = /^\/api\/captures\/([^/]+)\/revisions\/([^/]+)\/complete$/;
 
 // The keyframe sheet's layout is optional; with it, image descriptions carry each keyframe's time.
-const completeBody = z.strictObject({ keyframes: keyframeSheet.optional() });
+const completeBody = z.strictObject({ route: processingRoute.default("a"), keyframes: keyframeSheet.optional() });
 
 const fileRow = z.object({
   revision: z.number().int(),
@@ -55,7 +56,7 @@ async function renditionOf(env: Cloudflare.Env, { captureId, revision }: Revisio
 }
 
 // Makes the uploaded revision one the owner can approve and share: its rendition becomes the
-// revision's video, and its processing starts (Route A). Refused while any of its files is still
+// revision's video, and its processing starts. Refused while any of its files is still
 // uploading.
 async function completeRevision({ request, env, params: [captureId = "", rawRevision = ""] }: OwnerRequest): Promise<Response> {
   const capture = await findCapture(env, captureId);
@@ -76,7 +77,7 @@ async function completeRevision({ request, env, params: [captureId = "", rawRevi
   const files = (await revisionFilesOf(env, captureId))
     .filter((f) => f.revision === revision.data)
     .map((f) => ({ file: f.file, objectKey: f.object_key, contentType: f.content_type, size: f.size }));
-  const job = await processCompleted(env, { captureId, revision: revision.data }, body.keyframes);
+  const job = await processCompleted(env, { captureId, revision: revision.data }, body);
   const processing = { state: job.state, reason: job.reason };
   return Response.json({ captureId, number: revision.data, createdAt: now, files, processing }, apiInit(Status.created));
 }

@@ -30,3 +30,7 @@ export async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return [...new Uint8Array(digest)].map((b) => b.toString(hexRadix).padStart(hexDigitsPerByte, "0")).join("");
 }
+
+const bearerPattern = /^Bearer \S+$/;
+
+export const bearer = z.string().regex(bearerPattern).transform((value) => value.slice("Bearer ".length)).pipe(secretToken);

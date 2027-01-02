@@ -48,6 +48,14 @@ function heardAll(text: string, words: string[]): boolean {
   return words.every((word) => said.has(word));
 }
 
+export function subscriptionSamples() {
+  return { audio: base64(speech), picture: base64(picture) };
+}
+
+export function passesSetup(speechAnswer: string, imageAnswer: string): boolean {
+  return heardAll(speechAnswer, tests.speech.words) && heardAll(imageAnswer, tests.image.words);
+}
+
 async function checkOne(endpoint: Endpoint, capability: Capability): Promise<CheckOutcome> {
   const test = tests[capability];
   try {
