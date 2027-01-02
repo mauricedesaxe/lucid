@@ -19,6 +19,8 @@
     }
   ],
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "lucid-media" }],
+  // The same bucket through R2's S3 API, for resumable uploads (src/s3.ts).
+  "vars": { "R2_BUCKET": "lucid-media" },
   "env": {
     // Pull request previews (.github/workflows/preview.yml): a separate Worker with its own
     // database and bucket, so a preview never reads production data.
@@ -34,7 +36,8 @@
           "migrations_dir": "migrations"
         }
       ],
-      "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "lucid-preview-media" }]
+      "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "lucid-preview-media" }],
+      "vars": { "R2_BUCKET": "lucid-preview-media" }
     }
   }
 }

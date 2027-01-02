@@ -4,7 +4,8 @@ import { z } from "zod";
 import demoVideo from "../media/demo.mp4";
 import worker from "../src/index";
 import { resolveRange } from "../src/range";
-import { mp4, ownerToken, resetStorage } from "./fixtures";
+import { completeRevision, owner, ownerToken, resetStorage, startUpload, uploadFile, useS3StandIn } from "./fixtures";
+import type { S3StandIn } from "./s3-stand-in";
 
 const demoBytes = new Uint8Array(demoVideo);
 
@@ -17,15 +18,6 @@ async function get(path: string, init?: RequestInit): Promise<Response> {
   const response = await exports.default.fetch(new Request(`https://lucid.test${path}`, init));
   expect(response.status).toBeLessThan(serverError);
   return response;
-}
-
-type OwnerCall = { body?: unknown; token?: string | null };
-
-// An owner API call: POST when it has a body, GET otherwise, with the owner token unless told.
-function owner(path: string, { body, token = ownerToken }: OwnerCall = {}): Promise<Response> {
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (token !== null) headers.authorization = `Bearer ${token}`;
-  return get(path, { method: body === undefined ? "GET" : "POST", headers, body: body === undefined ? undefined : JSON.stringify(body) });
 }
 
 // MP4 boxes start with a 4-byte size and a 4-byte type.
@@ -57,11 +49,11 @@ type SharedDemo = { captureId: string; grantId: string; path: string };
 
 const lastCharacter = /.$/;
 
-// Registers, approves and shares the demo recording through the owner API, as the Mac app will.
+// Uploads, approves and shares the demo recording through the owner API, as the Mac app will.
 async function sharedDemo(): Promise<SharedDemo> {
   const capture = created.parse(await (await owner("/api/captures", { body: { title: "Lucid sample recording", description: "The spec, read aloud." } })).json());
-  await env.MEDIA.put(`captures/${capture.id}/r1.mp4`, demoBytes, mp4);
-  expect((await owner(`/api/captures/${capture.id}/revisions`, { body: { objectKey: `captures/${capture.id}/r1.mp4` } })).status).toBe(201);
+  await uploadFile(capture.id, 1, { file: "rendition", bytes: demoBytes });
+  await completeRevision(capture.id, 1, { status: 201 });
   expect((await owner(`/api/captures/${capture.id}/revisions/1/approve`, { body: {} })).status).toBe(200);
   const grant = grantCreated.parse(await (await owner(`/api/captures/${capture.id}/grants`, { body: {} })).json());
   const token = linkPattern.exec(grant.url)?.[1];
@@ -69,7 +61,12 @@ async function sharedDemo(): Promise<SharedDemo> {
   return { captureId: capture.id, grantId: grant.id, path: `/s/${token}` };
 }
 
-beforeEach(resetStorage);
+let standIn: S3StandIn;
+
+beforeEach(async () => {
+  standIn = useS3StandIn();
+  await resetStorage();
+});
 
 describe("GET /health", () => {
   test("answers ok", async () => {
@@ -181,8 +178,8 @@ describe("approving a new revision", () => {
     const first = await get(`${path}/video.mp4`, { method: "HEAD" });
     const oldEtag = first.headers.get("etag") ?? "";
     const newer = demoBytes.subarray(0, 5000);
-    await env.MEDIA.put(`captures/${captureId}/r2.mp4`, newer, mp4);
-    expect((await owner(`/api/captures/${captureId}/revisions`, { body: { objectKey: `captures/${captureId}/r2.mp4` } })).status).toBe(201);
+    await uploadFile(captureId, 2, { file: "rendition", bytes: newer });
+    await completeRevision(captureId, 2, { status: 201 });
     // Registered but not approved: guests still get revision 1.
     expect(Number((await get(`${path}/video.mp4`, { method: "HEAD" })).headers.get("content-length"))).toBe(demoBytes.byteLength);
 
@@ -220,17 +217,6 @@ describe("owner API", () => {
     expect(response.status).toBe(400);
   });
 
-  test("refuses a revision outside the capture's own folder or missing from R2", async () => {
-    const capture = created.parse(await (await owner("/api/captures", { body: { title: "A" } })).json());
-    const other = created.parse(await (await owner("/api/captures", { body: { title: "B" } })).json());
-    await env.MEDIA.put(`captures/${other.id}/r1.mp4`, demoBytes.subarray(0, 100), mp4);
-    expect((await owner(`/api/captures/${capture.id}/revisions`, { body: { objectKey: `captures/${other.id}/r1.mp4` } })).status).toBe(400);
-    expect((await owner(`/api/captures/${capture.id}/revisions`, { body: { objectKey: `captures/${capture.id}/../x.mp4` } })).status).toBe(400);
-    expect((await owner(`/api/captures/${capture.id}/revisions`, { body: { objectKey: `captures/${capture.id}/r1.mp4` } })).status).toBe(409);
-    await env.MEDIA.put(`captures/${capture.id}/r1.png`, demoBytes.subarray(0, 100), { httpMetadata: { contentType: "image/png" } });
-    expect((await owner(`/api/captures/${capture.id}/revisions`, { body: { objectKey: `captures/${capture.id}/r1.png` } })).status).toBe(409);
-  });
-
   test("refuses to approve a revision that does not exist", async () => {
     const capture = created.parse(await (await owner("/api/captures", { body: { title: "A" } })).json());
     expect((await owner(`/api/captures/${capture.id}/revisions/1/approve`, { body: {} })).status).toBe(404);
@@ -242,6 +228,8 @@ describe("owner API", () => {
       env.DB.prepare("SELECT id, approved_revision FROM captures ORDER BY id"),
       env.DB.prepare("SELECT capture_id, number, etag FROM revisions ORDER BY capture_id, number"),
       env.DB.prepare("SELECT id, revoked_at FROM grants ORDER BY id"),
+      env.DB.prepare("SELECT id, state FROM uploads ORDER BY id"),
+      env.DB.prepare("SELECT capture_id, revision, file, etag FROM revision_files ORDER BY capture_id, revision, file"),
     ]);
     return rows.map((r) => r.results);
   }
@@ -250,11 +238,18 @@ describe("owner API", () => {
   // changes nothing. Bounded check: every route with every kind of credential below.
   test("answers 401 and changes nothing for anyone without the owner token", async () => {
     const { captureId, grantId } = await sharedDemo();
+    const { id: uploadId } = await startUpload(captureId, 2, { file: "audio", size: 100 });
     const before = await ownerState();
+    const putsBefore = standIn.puts.length;
     const routes: [string, unknown][] = [
       ["/api/captures", { title: "Intruder" }],
       [`/api/captures/${captureId}`, undefined],
-      [`/api/captures/${captureId}/revisions`, { objectKey: `captures/${captureId}/r1.mp4` }],
+      [`/api/captures/${captureId}/revisions/2/uploads`, { file: "rendition", size: 100, partSize: 5 * 1024 * 1024 }],
+      [`/api/captures/${captureId}/revisions/2/complete`, {}],
+      [`/api/uploads/${uploadId}`, undefined],
+      [`/api/uploads/${uploadId}/parts`, { parts: [{ number: 1, md5: "A".repeat(22) + "==" }] }],
+      [`/api/uploads/${uploadId}/complete`, { parts: [{ number: 1, md5: "A".repeat(22) + "==" }] }],
+      [`/api/uploads/${uploadId}/abort`, {}],
       [`/api/captures/${captureId}/revisions/1/approve`, {}],
       [`/api/captures/${captureId}/grants`, {}],
       [`/api/grants/${grantId}/revoke`, {}],
@@ -271,6 +266,8 @@ describe("owner API", () => {
     }
     const after = await ownerState();
     expect(after).toEqual(before);
+    expect(standIn.puts.length).toBe(putsBefore);
+    expect([...standIn.uploads.keys()]).toHaveLength(1);
   });
 });
 

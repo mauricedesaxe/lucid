@@ -54,7 +54,7 @@ npm run typecheck
 npm test
 ```
 
-Share links and the owner API are described in [docs/share-links.md](docs/share-links.md).
+Share links, resumable uploads and the owner API are described in [docs/share-links.md](docs/share-links.md).
 
 ## Contributing and security
 

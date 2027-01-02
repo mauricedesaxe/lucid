@@ -1,22 +1,21 @@
 import { z } from "zod";
-import { captureRow, grantRow, revisionRow } from "./db";
-import { Status, apiHeaders } from "./http";
+import { type OwnerRequest, type Route, findCapture, notFoundBody, notFoundInit, readBody, revisionNumber } from "./api";
+import { grantRow, revisionRow } from "./db";
+import { Status, apiHeaders, apiInit } from "./http";
 import { TokenBytes, randomToken, recordId, secretToken, sha256Hex } from "./tokens";
+import { revisionFilesOf, revisionRoutes } from "./revisions";
+import { uploadRoutes } from "./uploads";
 
-// The owner API: register captures and their revisions, approve the one guests see,
+// The owner API: add captures, upload their revisions (uploads.ts), approve the one guests see,
 // and create or revoke share grants. Every route needs the owner token.
 
 const ownerHashPattern = /^[0-9a-f]{64}$/;
 
 const bearerPattern = /^Bearer \S+$/;
 
-const objectNamePattern = /^[A-Za-z0-9._-]{1,128}$/;
-
 const capturesPath = /^\/api\/captures$/;
 
 const capturePath = /^\/api\/captures\/([^/]+)$/;
-
-const revisionsPath = /^\/api\/captures\/([^/]+)\/revisions$/;
 
 const approvePath = /^\/api\/captures\/([^/]+)\/revisions\/([^/]+)\/approve$/;
 
@@ -37,31 +36,15 @@ const createCapture = z.object({
   description: z.string().trim().max(2000).default(""),
 });
 
-const createRevision = z.object({ objectKey: z.string().min(1).max(256) });
-
-const revisionNumber = z.coerce.number().int().positive();
-
-const insertedRevision = z.object({ number: z.number().int() });
-
-// Renditions are fast-start MP4 files (spec section 4.1).
-const renditionType = "video/mp4";
-
-type OwnerRequest = { request: Request; env: Cloudflare.Env; params: string[] };
-
-type Route = { method: "GET" | "POST"; path: RegExp; handle: (owner: OwnerRequest) => Promise<Response> };
-
 const routes: Route[] = [
   { method: "POST", path: capturesPath, handle: addCapture },
   { method: "GET", path: capturePath, handle: showCapture },
-  { method: "POST", path: revisionsPath, handle: addRevision },
+  ...uploadRoutes,
+  ...revisionRoutes,
   { method: "POST", path: approvePath, handle: approveRevision },
   { method: "POST", path: grantsPath, handle: createGrant },
   { method: "POST", path: revokePath, handle: revokeGrant },
 ];
-
-const notFoundBody = { error: "Not found" };
-
-const notFoundInit: ResponseInit = { status: Status.notFound, headers: apiHeaders };
 
 async function isOwner(request: Request, env: Cloudflare.Env): Promise<boolean> {
   const expected = ownerHash.safeParse(env.OWNER_TOKEN_SHA256);
@@ -72,25 +55,8 @@ async function isOwner(request: Request, env: Cloudflare.Env): Promise<boolean> 
   return crypto.subtle.timingSafeEqual(actual, encoder.encode(expected.data));
 }
 
-async function readBody<T extends z.ZodType>(request: Request, schema: T): Promise<z.infer<T> | Response> {
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return Response.json({ error: "The body must be JSON" }, { status: Status.badRequest, headers: apiHeaders });
-  }
-  const parsed = schema.safeParse(body);
-  if (parsed.success) return parsed.data;
-  return Response.json({ error: z.prettifyError(parsed.error) }, { status: Status.badRequest, headers: apiHeaders });
-}
-
 export async function serveOwner(request: Request, env: Cloudflare.Env): Promise<Response> {
-  if (!(await isOwner(request, env))) {
-    return Response.json(
-      { error: "Owner token required" },
-      { status: Status.unauthorized, headers: { ...apiHeaders, "www-authenticate": "Bearer" } },
-    );
-  }
+  if (!(await isOwner(request, env))) return Response.json({ error: "Owner token required" }, { status: Status.unauthorized, headers: { ...apiHeaders, "www-authenticate": "Bearer" } });
   const { pathname } = new URL(request.url);
   for (const route of routes) {
     const match = route.path.exec(pathname);
@@ -103,12 +69,6 @@ export async function serveOwner(request: Request, env: Cloudflare.Env): Promise
   return Response.json(notFoundBody, notFoundInit);
 }
 
-async function findCapture(env: Cloudflare.Env, id: string) {
-  if (!recordId.safeParse(id).success) return undefined;
-  const row = await env.DB.prepare("SELECT * FROM captures WHERE id = ?1").bind(id).first();
-  return row === null ? undefined : captureRow.parse(row);
-}
-
 async function addCapture({ request, env }: OwnerRequest): Promise<Response> {
   const body = await readBody(request, createCapture);
   if (body instanceof Response) return body;
@@ -119,10 +79,7 @@ async function addCapture({ request, env }: OwnerRequest): Promise<Response> {
   )
     .bind(id, body.title, body.description, createdAt)
     .run();
-  return Response.json(
-    { id, title: body.title, description: body.description, createdAt },
-    { status: Status.created, headers: apiHeaders },
-  );
+  return Response.json({ id, title: body.title, description: body.description, createdAt }, apiInit(Status.created));
 }
 
 async function showCapture({ env, params: [id = ""] }: OwnerRequest): Promise<Response> {
@@ -138,8 +95,11 @@ async function showCapture({ env, params: [id = ""] }: OwnerRequest): Promise<Re
   ]);
   const shownRevisions = z.array(revisionRow).parse(revisions?.results ?? []);
   const shownGrants = z.array(grantRow).parse(grants?.results ?? []);
-  return Response.json(
-    {
+  const files = await revisionFilesOf(env, id);
+  const filesOf = (revision: number) =>
+    files.filter((f) => f.revision === revision).map((f) => ({ file: f.file, objectKey: f.object_key, contentType: f.content_type, size: f.size }));
+  const completed = new Set(shownRevisions.map((r) => r.number));
+  return Response.json({
       id: capture.id,
       title: capture.title,
       description: capture.description,
@@ -151,53 +111,14 @@ async function showCapture({ env, params: [id = ""] }: OwnerRequest): Promise<Re
         contentType: r.content_type,
         size: r.size,
         createdAt: r.created_at,
+        files: filesOf(r.number),
       })),
+      // Files already uploaded for revisions not yet completed.
+      uploading: [...new Set(files.map((f) => f.revision))]
+        .filter((revision) => !completed.has(revision))
+        .map((revision) => ({ number: revision, files: filesOf(revision) })),
       grants: shownGrants.map((g) => ({ id: g.id, createdAt: g.created_at, revokedAt: g.revoked_at })),
-    },
-    { headers: apiHeaders },
-  );
-}
-
-// Registers the rendition already in R2 as the capture's next revision. It is not shown to
-// guests until it is approved.
-async function addRevision({ request, env, params: [captureId = ""] }: OwnerRequest): Promise<Response> {
-  const capture = await findCapture(env, captureId);
-  if (!capture) return Response.json(notFoundBody, notFoundInit);
-  const folder = `captures/${captureId}/`;
-  const body = await readBody(
-    request,
-    createRevision.refine(
-      ({ objectKey }) => objectKey.startsWith(folder) && objectNamePattern.test(objectKey.slice(folder.length)),
-      { message: `objectKey must be ${folder}<name>`, path: ["objectKey"] },
-    ),
-  );
-  if (body instanceof Response) return body;
-  const object = await env.MEDIA.head(body.objectKey);
-  if (object === null) {
-    return Response.json(
-      { error: "No object at objectKey; upload the rendition first" },
-      { status: Status.conflict, headers: apiHeaders },
-    );
-  }
-  if (object.httpMetadata?.contentType !== renditionType) {
-    return Response.json(
-      { error: `The object's content type must be ${renditionType}` },
-      { status: Status.conflict, headers: apiHeaders },
-    );
-  }
-  const createdAt = new Date().toISOString();
-  const row = await env.DB.prepare(
-    `INSERT INTO revisions (capture_id, number, object_key, content_type, size, etag, created_at)
-     SELECT ?1, COALESCE(MAX(number), 0) + 1, ?2, ?3, ?4, ?5, ?6 FROM revisions WHERE capture_id = ?1
-     RETURNING number`,
-  )
-    .bind(captureId, body.objectKey, renditionType, object.size, object.etag, createdAt)
-    .first();
-  const { number } = insertedRevision.parse(row);
-  return Response.json(
-    { captureId, number, objectKey: body.objectKey, size: object.size, createdAt },
-    { status: Status.created, headers: apiHeaders },
-  );
+  }, apiInit());
 }
 
 async function approveRevision({ env, params: [captureId = "", rawNumber = ""] }: OwnerRequest): Promise<Response> {
@@ -210,7 +131,7 @@ async function approveRevision({ env, params: [captureId = "", rawNumber = ""] }
     .bind(captureId, number.data)
     .run();
   if (result.meta.changes === 0) return Response.json(notFoundBody, notFoundInit);
-  return Response.json({ captureId, approvedRevision: number.data }, { headers: apiHeaders });
+  return Response.json({ captureId, approvedRevision: number.data }, apiInit());
 }
 
 async function createGrant({ request, env, params: [captureId = ""] }: OwnerRequest): Promise<Response> {
@@ -226,7 +147,7 @@ async function createGrant({ request, env, params: [captureId = ""] }: OwnerRequ
     .run();
   // The link is returned once and never stored.
   const url = new URL(`/s/${token}`, request.url).toString();
-  return Response.json({ id, captureId, url, createdAt }, { status: Status.created, headers: apiHeaders });
+  return Response.json({ id, captureId, url, createdAt }, apiInit(Status.created));
 }
 
 async function revokeGrant({ env, params: [id = ""] }: OwnerRequest): Promise<Response> {
@@ -238,8 +159,5 @@ async function revokeGrant({ env, params: [id = ""] }: OwnerRequest): Promise<Re
     .first();
   if (row === null) return Response.json(notFoundBody, notFoundInit);
   const grant = grantRow.parse(row);
-  return Response.json(
-    { id: grant.id, captureId: grant.capture_id, createdAt: grant.created_at, revokedAt: grant.revoked_at },
-    { headers: apiHeaders },
-  );
+  return Response.json({ id: grant.id, captureId: grant.capture_id, createdAt: grant.created_at, revokedAt: grant.revoked_at }, apiInit());
 }

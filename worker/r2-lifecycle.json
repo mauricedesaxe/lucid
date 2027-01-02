@@ -1,0 +1,10 @@
+{
+  "rules": [
+    {
+      "id": "abort-stale-uploads",
+      "enabled": true,
+      "conditions": {},
+      "abortMultipartUploadsTransition": { "condition": { "type": "Age", "maxAge": 604800 } }
+    }
+  ]
+}
