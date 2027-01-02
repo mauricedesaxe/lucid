@@ -43,6 +43,8 @@ public final class RecordingController {
     }
 
     public static let countdownSeconds = 3
+    /// How often Lucid looks again for room to make a fragmented recording fast start.
+    public static let fastStartRetry: Duration = .seconds(60)
 
     public private(set) var phase: Phase = .idle
     /// Seconds recorded so far, pauses left out.
@@ -71,6 +73,9 @@ public final class RecordingController {
     private let preview = CameraPreview()
     private let overlay = InkOverlay()
     @ObservationIgnored private var drawHotKey: GlobalHotKey?
+    /// Saved recordings still fragmented because their disk had no room for the fast-start copy.
+    private var fragmented: Set<URL> = []
+    private var fastStartPass: Task<Void, Never>?
 
     /// One recording's captures and where it is saved. Exactly one of `screen` and a camera-only
     /// `camera` writes recording.mp4; a camera beside the screen writes camera.mp4.
@@ -87,7 +92,8 @@ public final class RecordingController {
         let source: () -> CGRect?
 
         init(
-            screen: ScreenRecorder?, camera: CameraRecorder?, folder: URL, createdAt: Date, target: RecordingManifest.Target,
+            screen: ScreenRecorder?, camera: CameraRecorder?, folder: URL, createdAt: Date,
+            target: RecordingManifest.Target,
             marks: LiveMarks? = nil, source: @escaping () -> CGRect? = { nil }
         ) {
             self.screen = screen
@@ -102,7 +108,9 @@ public final class RecordingController {
 
         /// Stops every capture at one host time: the screen's result, else the camera's, and the
         /// camera's own outcome when it recorded beside the screen.
-        func stop(at host: CMTime) async throws -> (main: RecordingWriter.Result, camera: Result<RecordingWriter.Result, any Error>?) {
+        func stop(at host: CMTime) async throws -> (
+            main: RecordingWriter.Result, camera: Result<RecordingWriter.Result, any Error>?
+        ) {
             var camera: Result<RecordingWriter.Result, any Error>?
             if let recorder = self.camera {
                 do { camera = .success(try await recorder.stop(at: host)) } catch { camera = .failure(error) }
@@ -122,6 +130,38 @@ public final class RecordingController {
         let folders = library.interruptedFolders().filter { $0 != capture?.folder }
         guard !folders.isEmpty else { return }
         if await !RecordingRecovery.recover(folders).isEmpty { libraryVersion += 1 }
+    }
+
+    /// Makes fast start every recording in the library saved fragmented because its disk had no
+    /// room for the fast-start copy, and returns once none is left. Run at launch, after
+    /// `recoverInterrupted`. While a recording waits for disk space, it looks again every
+    /// `interval`; no copy starts while a recording is being made or saved, whose disk space it
+    /// could take.
+    public func finishFastStart(retryingEvery interval: Duration = fastStartRetry) async {
+        fragmented.formUnion(library.recordings().filter { !$0.manifest.isFastStart }.map(\.folder))
+        await retryFastStart(every: interval).value
+    }
+
+    /// The pass that works through `fragmented`, started unless it is already running.
+    private func retryFastStart(every interval: Duration = fastStartRetry) -> Task<Void, Never> {
+        if let fastStartPass { return fastStartPass }
+        let pass = Task { [weak self] in
+            while let self {
+                for folder in self.fragmented.sorted(by: { $0.path < $1.path }) where !self.phase.isBusy {
+                    let outcome = await RecordingRecovery.finishFastStart(in: folder)
+                    if outcome == .waitingForSpace { continue }
+                    self.fragmented.remove(folder)
+                    if outcome == .fastStart { self.libraryVersion += 1 }
+                }
+                if self.fragmented.isEmpty {
+                    self.fastStartPass = nil
+                    return
+                }
+                try? await Task.sleep(for: interval)
+            }
+        }
+        fastStartPass = pass
+        return pass
     }
 
     public func start(_ target: RecordingTarget, settings: RecordingSettings) async {
@@ -168,7 +208,8 @@ public final class RecordingController {
     /// Starts every capture a recording needs, in a new library folder. When one cannot start,
     /// those already started are stopped and the folder is removed.
     private func makeCapture(_ target: RecordingTarget, settings: RecordingSettings) async throws -> Capture {
-        let onFailure: @Sendable (String) -> Void = { [weak self] message in Task { @MainActor in self?.fail(message) } }
+        let onFailure: @Sendable (String) -> Void = { [weak self] message in Task { @MainActor in self?.fail(message) }
+        }
         let createdAt = Date()
         let folder = try library.newRecordingFolder(at: createdAt)
         var camera: CameraRecorder?
@@ -182,7 +223,8 @@ public final class RecordingController {
                 try RecordingSession(createdAt: createdAt, target: manifestTarget, options: recorder.writer.options)
                     .start(in: folder)
                 try await recorder.start()
-                return Capture(screen: nil, camera: recorder, folder: folder, createdAt: createdAt, target: manifestTarget)
+                return Capture(
+                    screen: nil, camera: recorder, folder: folder, createdAt: createdAt, target: manifestTarget)
             }
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             let resolved = try await ResolvedTarget.resolve(target, in: content)
@@ -198,16 +240,18 @@ public final class RecordingController {
                 microphone: settings.microphone)
             let manifestTarget = RecordingManifest.Target(kind: target.kind, name: resolved.name)
             let screenRect = resolved.screenRect
-            let source: () -> CGRect? = if case .window(let id) = target {
-                { currentWindowFrame(id) ?? screenRect }
-            } else {
-                { screenRect }
-            }
+            let source: () -> CGRect? =
+                if case .window(let id) = target {
+                    { currentWindowFrame(id) ?? screenRect }
+                } else {
+                    { screenRect }
+                }
             // The areas to redact are saved before anything is captured, so keyframes made even
             // after a quit hide them.
             let marks = try LiveMarks(
                 folder: folder,
-                video: AnnotatedVideo(name: RecordingPackager.videoFile, width: options.size.width, height: options.size.height),
+                video: AnnotatedVideo(
+                    name: RecordingPackager.videoFile, width: options.size.width, height: options.size.height),
                 redactions: Self.redactionMarks(settings.redactions, over: screenRect))
             try RecordingSession(
                 createdAt: createdAt, target: manifestTarget, options: options,
@@ -222,7 +266,8 @@ public final class RecordingController {
                 onFailure: onFailure)
             try await screen.start()
             return Capture(
-                screen: screen, camera: camera, folder: folder, createdAt: createdAt, target: manifestTarget, marks: marks,
+                screen: screen, camera: camera, folder: folder, createdAt: createdAt, target: manifestTarget,
+                marks: marks,
                 source: source)
         } catch {
             _ = try? await camera?.stop(at: .hostNow)
@@ -236,7 +281,8 @@ public final class RecordingController {
         let source = SourceRect(picture)
         return areas.compactMap { area in
             source.normalized(area).map { rect in
-                TimedMark(mark: StillMark(shape: .mask(rect, .solid), color: RGBA(hex: 0x1C1C1E)), start: 0, source: source)
+                TimedMark(
+                    mark: StillMark(shape: .mask(rect, .solid), color: RGBA(hex: 0x1C1C1E)), start: 0, source: source)
             }
         }
     }
@@ -324,19 +370,27 @@ public final class RecordingController {
                 reason = Self.message(for: failure)
             }
             let main = (capture.screen?.writer ?? capture.camera?.writer)!
-            let cursor = capture.screen == nil
+            let cursor =
+                capture.screen == nil
                 ? nil
-                : events.track(timeline: result.main.timeline, sources: result.main.sources, typingAvailable: typingAvailable)
-            let camera = capture.screen == nil
+                : events.track(
+                    timeline: result.main.timeline, sources: result.main.sources, typingAvailable: typingAvailable)
+            let camera =
+                capture.screen == nil
                 ? nil
                 : capture.camera.map { camera in
                     RecordingPackager.CameraFile(
                         device: camera.deviceName, options: camera.writer.options, result: result.camera)
                 }
-            try await RecordingPackager.save(.init(
-                folder: capture.folder, createdAt: capture.createdAt, target: capture.target,
-                options: main.options, result: result.main, cursor: cursor, camera: camera, stoppedEarly: reason))
+            let manifest = try await RecordingPackager.save(
+                .init(
+                    folder: capture.folder, createdAt: capture.createdAt, target: capture.target,
+                    options: main.options, result: result.main, cursor: cursor, camera: camera, stoppedEarly: reason))
             libraryVersion += 1
+            if !manifest.isFastStart {
+                fragmented.insert(capture.folder)
+                _ = retryFastStart()
+            }
             if let reason {
                 phase = .failed("\(reason) What was recorded until then is in your library.")
             } else {
@@ -348,7 +402,8 @@ public final class RecordingController {
             let message = [reason, Self.message(for: error)].compactMap(\.self).joined(separator: " ")
             if await RecordingPackager.hasPlayableVideo(capture.folder.appending(path: RecordingPackager.videoFile)) {
                 // Still marked in progress, so the next launch saves it.
-                phase = .failed("\(message) The video is kept, and Lucid adds it to your library the next time it opens.")
+                phase = .failed(
+                    "\(message) The video is kept, and Lucid adds it to your library the next time it opens.")
             } else {
                 try? FileManager.default.removeItem(at: capture.folder)
                 phase = .failed(message)

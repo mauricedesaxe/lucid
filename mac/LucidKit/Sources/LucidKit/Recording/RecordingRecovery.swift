@@ -27,7 +27,9 @@ public struct RecordingSession: Codable, Sendable, Equatable {
         }
     }
 
-    public init(createdAt: Date, target: RecordingManifest.Target, options: RecordingWriter.Options, camera: Camera? = nil) {
+    public init(
+        createdAt: Date, target: RecordingManifest.Target, options: RecordingWriter.Options, camera: Camera? = nil
+    ) {
         self.createdAt = createdAt
         self.target = target
         self.options = options
@@ -73,5 +75,62 @@ public enum RecordingRecovery {
             if (try? await RecordingPackager.save(input)) != nil { recovered.append(folder) }
         }
         return recovered
+    }
+}
+
+extension RecordingRecovery {
+    /// What making a saved recording fast start came to.
+    public enum FastStartOutcome: Sendable, Equatable {
+        /// Its files are fast start and recording.json says so.
+        case fastStart
+        /// Its disk lacks room for a copy, or for recording.json; worth another try once space frees.
+        case waitingForSpace
+        /// The copy could not be made with room to spare, or the folder holds no readable recording.
+        case failed
+    }
+
+    /// Makes fast start a recording saved fragmented because its disk had no room for the
+    /// fast-start copy: recording.mp4, and camera.mp4 beside it, when recording.json marks them not
+    /// fast start. Each is copied with the passthrough export that saving uses and replaces the
+    /// original only once the copy is complete. A copy starts only when the disk has room for it
+    /// and `RecordingSession.reserveBytes` more, so a still-full disk is not filled again.
+    public static func finishFastStart(in folder: URL) async -> FastStartOutcome {
+        let manifestURL = folder.appending(path: RecordingManifest.fileName)
+        guard let data = try? Data(contentsOf: manifestURL),
+            var manifest = try? RecordingManifest.decoder().decode(RecordingManifest.self, from: data)
+        else { return .failed }
+        let before = manifest
+        var results: [FastStartOutcome] = []
+        if !manifest.video.fastStart {
+            let video = folder.appending(path: manifest.video.file)
+            results.append(await makeFastStart(video, copyName: RecordingPackager.fastStartFile))
+            manifest.video.fastStart = results.last == .fastStart
+        }
+        if let camera = manifest.camera, !camera.fastStart {
+            let file = folder.appending(path: camera.file)
+            results.append(await makeFastStart(file, copyName: RecordingPackager.cameraFastStartFile))
+            manifest.camera?.fastStart = results.last == .fastStart
+        }
+        let outcome: FastStartOutcome =
+            results.contains(.waitingForSpace) ? .waitingForSpace : results.contains(.failed) ? .failed : .fastStart
+        guard manifest != before else { return outcome }
+        do {
+            try RecordingManifest.encoder().encode(manifest).write(to: manifestURL, options: .atomic)
+        } catch {
+            // The files are fast start already; the next try only writes recording.json.
+            return .waitingForSpace
+        }
+        return outcome
+    }
+
+    private static func makeFastStart(_ video: URL, copyName: String) async -> FastStartOutcome {
+        func isFastStart() -> Bool { (try? MP4Boxes.isFastStart(video) && !MP4Boxes.isFragmented(video)) == true }
+        if isFastStart() { return .fastStart }
+        guard let size = try? video.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return .failed }
+        let free = try? video.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityKey])
+            .volumeAvailableCapacity
+        if let free, free < size + RecordingSession.reserveBytes { return .waitingForSpace }
+        await RecordingPackager.makeFastStart(video, copyName: copyName)
+        return isFastStart() ? .fastStart : .failed
     }
 }
