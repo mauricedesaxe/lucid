@@ -10,10 +10,11 @@
     /// tone must start in step with the system audio track, which holds the same tone digitally.
     ///
     /// The take is made inside Lucid, so Lucid's own Microphone and Screen Recording grants are what
-    /// is exercised. Build the Debug app, start it through Launch Services with
-    /// `open -n Lucid.app --env LUCID_LIVE_MIC_TAKE=<folder>`, allow Microphone and Screen Recording
-    /// when asked, then run `LUCID_LIVE_MIC=<folder> swift test --package-path mac/LucidKit --filter LiveMicrophoneTests`.
-    /// A second take with `--env LUCID_LIVE_MIC_TONE=0`, measured with LUCID_LIVE_MIC_QUIET=<folder>,
+    /// is exercised. Build the Debug app, start its executable directly from a shell with
+    /// `LUCID_LIVE_MIC_TAKE=<folder> Lucid.app/Contents/MacOS/Lucid` (the take plays a tone out loud and
+    /// records the main display, so run it only while nobody is working at the Mac; `open` would escape
+    /// ci/quiet_mac.py), allow Microphone and Screen Recording when asked, then run `LUCID_LIVE_MIC=<folder> swift test --package-path mac/LucidKit --filter LiveMicrophoneTests`.
+    /// A second take made with `LUCID_LIVE_MIC_TONE=0` before the executable, measured with LUCID_LIVE_MIC_QUIET=<folder>,
     /// must be refused: the tracks hear no tone.
     @Suite struct LiveMicrophoneTests {
         /// Speaker to air to microphone adds well under this.
