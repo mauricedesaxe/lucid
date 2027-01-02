@@ -22,23 +22,27 @@ struct RecordedLayout: Decodable {
 
         var frameRect: CGRect { CGRect(x: frame[0], y: frame[1], width: frame[2], height: frame[3]) }
         var boundsRect: CGRect {
-            CGRect(x: coreGraphicsBounds[0], y: coreGraphicsBounds[1], width: coreGraphicsBounds[2], height: coreGraphicsBounds[3])
+            CGRect(
+                x: coreGraphicsBounds[0], y: coreGraphicsBounds[1], width: coreGraphicsBounds[2],
+                height: coreGraphicsBounds[3])
         }
     }
 
     var displays: [Display]
 
     static func load() throws -> RecordedLayout {
-        let url = try #require(Bundle.module.url(forResource: "two-display-layout", withExtension: "json", subdirectory: "Fixtures"))
+        let url = try #require(
+            Bundle.module.url(forResource: "two-display-layout", withExtension: "json", subdirectory: "Fixtures"))
         return try JSONDecoder().decode(RecordedLayout.self, from: Data(contentsOf: url))
     }
 
     /// The layout with each display in its mode of the given scale, or its first mode.
     func layout(externalScale: CGFloat) -> DisplayLayout {
-        DisplayLayout(displays: displays.map { display in
-            let mode = display.modes.first { $0.scale == externalScale } ?? display.modes[0]
-            return DisplayInfo(id: display.id, frame: display.frameRect, scale: mode.scale)
-        })
+        DisplayLayout(
+            displays: displays.map { display in
+                let mode = display.modes.first { $0.scale == externalScale } ?? display.modes[0]
+                return DisplayInfo(id: display.id, frame: display.frameRect, scale: mode.scale)
+            })
     }
 }
 
@@ -59,7 +63,9 @@ let builtIn: CGDirectDisplayID = 1
         let layout = recorded.layout(externalScale: externalScale)
         for display in recorded.displays {
             let mode = display.modes.first { $0.scale == externalScale } ?? display.modes[0]
-            #expect(layout.display(id: display.id)?.pixelSize == PixelSize(width: mode.pixelWidth, height: mode.pixelHeight))
+            #expect(
+                layout.display(id: display.id)?.pixelSize == PixelSize(width: mode.pixelWidth, height: mode.pixelHeight)
+            )
         }
     }
 
@@ -74,7 +80,8 @@ let builtIn: CGDirectDisplayID = 1
     @Test func regionOnTheRetinaMainDisplayKeepsEveryPixel() throws {
         let layout = try RecordedLayout.load().layout(externalScale: 2)
         // 400 × 300 points whose bottom-left is 100 points right of and 200 points above the bottom-left.
-        let capture = try #require(layout.regionCapture(of: CGRect(x: 100, y: 200, width: 400, height: 300), on: external))
+        let capture = try #require(
+            layout.regionCapture(of: CGRect(x: 100, y: 200, width: 400, height: 300), on: external))
         #expect(capture.displayID == external)
         #expect(capture.sourceRect == CGRect(x: 100, y: 1440 - 500, width: 400, height: 300))
         #expect(capture.pixelSize == PixelSize(width: 800, height: 600))
@@ -82,7 +89,8 @@ let builtIn: CGDirectDisplayID = 1
 
     @Test func sameRegionAtTheExternalDisplaysOneXModeHalvesThePixels() throws {
         let layout = try RecordedLayout.load().layout(externalScale: 1)
-        let capture = try #require(layout.regionCapture(of: CGRect(x: 100, y: 200, width: 400, height: 300), on: external))
+        let capture = try #require(
+            layout.regionCapture(of: CGRect(x: 100, y: 200, width: 400, height: 300), on: external))
         #expect(capture.sourceRect == CGRect(x: 100, y: 940, width: 400, height: 300))
         #expect(capture.pixelSize == PixelSize(width: 400, height: 300))
     }
@@ -91,7 +99,8 @@ let builtIn: CGDirectDisplayID = 1
     func regionOnTheBuiltInDisplayLeftOfMainUsesItsOwnOriginAndScale(externalScale: CGFloat) throws {
         let layout = try RecordedLayout.load().layout(externalScale: externalScale)
         // The built-in display spans x -1728…0 and y 0…1117 in AppKit points; its top is 323 points below main's.
-        let capture = try #require(layout.regionCapture(of: CGRect(x: -1700, y: 17, width: 600, height: 100), on: builtIn))
+        let capture = try #require(
+            layout.regionCapture(of: CGRect(x: -1700, y: 17, width: 600, height: 100), on: builtIn))
         #expect(capture.displayID == builtIn)
         #expect(capture.sourceRect == CGRect(x: 28, y: 1117 - 117, width: 600, height: 100))
         #expect(capture.pixelSize == PixelSize(width: 1200, height: 200))
@@ -100,7 +109,7 @@ let builtIn: CGDirectDisplayID = 1
     @Test(arguments: [1.0, 2.0])
     func aDragAcrossTheDisplayEdgeIsClippedToTheDisplayItStartedOn(externalScale: CGFloat) throws {
         let layout = try RecordedLayout.load().layout(externalScale: externalScale)
-        let across = CGRect(x: -200, y: 1000, width: 500, height: 300) // built-in x -200…0, main x 0…300
+        let across = CGRect(x: -200, y: 1000, width: 500, height: 300)  // built-in x -200…0, main x 0…300
         let onMain = try #require(layout.regionCapture(of: across, on: external))
         #expect(onMain.sourceRect == CGRect(x: 0, y: 1440 - 1300, width: 300, height: 300))
         #expect(onMain.pixelSize == PixelSize(width: Int(300 * externalScale), height: Int(300 * externalScale)))
@@ -114,11 +123,13 @@ let builtIn: CGDirectDisplayID = 1
     @Test func fractionalSelectionsWidenToWholePixels() throws {
         let layout = try RecordedLayout.load().layout(externalScale: 1)
         // 0.25 point is half a pixel on the 2x built-in display and a quarter pixel on the 1x main display.
-        let retina = try #require(layout.regionCapture(of: CGRect(x: -1000.25, y: 500.25, width: 10.5, height: 10.5), on: builtIn))
+        let retina = try #require(
+            layout.regionCapture(of: CGRect(x: -1000.25, y: 500.25, width: 10.5, height: 10.5), on: builtIn))
         #expect(retina.pixelSize == PixelSize(width: 22, height: 22))
         #expect(retina.sourceRect == CGRect(x: 727.5, y: 606, width: 11, height: 11))
 
-        let standard = try #require(layout.regionCapture(of: CGRect(x: 10.25, y: 10.25, width: 10.5, height: 10.5), on: external))
+        let standard = try #require(
+            layout.regionCapture(of: CGRect(x: 10.25, y: 10.25, width: 10.5, height: 10.5), on: external))
         #expect(standard.pixelSize == PixelSize(width: 11, height: 11))
         #expect(standard.sourceRect == CGRect(x: 10, y: 1419, width: 11, height: 11))
     }
@@ -168,7 +179,9 @@ let builtIn: CGDirectDisplayID = 1
                     width: CGFloat(Double.random(in: 0...900, using: &generator)),
                     height: CGFloat(Double.random(in: 0...900, using: &generator))
                 )
-                let selection = CGRect(x: cgSelection.minX, y: mainHeight - cgSelection.maxY, width: cgSelection.width, height: cgSelection.height)
+                let selection = CGRect(
+                    x: cgSelection.minX, y: mainHeight - cgSelection.maxY, width: cgSelection.width,
+                    height: cgSelection.height)
                 guard let capture = layout.regionCapture(of: selection, on: display.id) else { continue }
                 #expect(CGRect(origin: .zero, size: bounds.size).contains(capture.sourceRect))
                 let local = cgSelection.intersection(bounds).offsetBy(dx: -bounds.minX, dy: -bounds.minY)
@@ -195,11 +208,17 @@ struct SeededGenerator: RandomNumberGenerator {
 
 @Suite struct WindowPickingTests {
     let windows = [
-        WindowCandidate(id: 10, frame: CGRect(x: 0, y: 0, width: 2560, height: 24), ownerPID: 50, layer: 24, ownerName: "Menu"),
-        WindowCandidate(id: 11, frame: CGRect(x: 0, y: 0, width: 2560, height: 1440), ownerPID: 42, layer: 0, ownerName: "Lucid"),
-        WindowCandidate(id: 12, frame: CGRect(x: 100, y: 100, width: 400, height: 300), ownerPID: 60, layer: 0, alpha: 0, ownerName: "Hidden"),
-        WindowCandidate(id: 13, frame: CGRect(x: 100, y: 100, width: 800, height: 600), ownerPID: 70, layer: 0, ownerName: "Safari"),
-        WindowCandidate(id: 14, frame: CGRect(x: 0, y: 0, width: 2560, height: 1440), ownerPID: 80, layer: 0, ownerName: "Finder"),
+        WindowCandidate(
+            id: 10, frame: CGRect(x: 0, y: 0, width: 2560, height: 24), ownerPID: 50, layer: 24, ownerName: "Menu"),
+        WindowCandidate(
+            id: 11, frame: CGRect(x: 0, y: 0, width: 2560, height: 1440), ownerPID: 42, layer: 0, ownerName: "Lucid"),
+        WindowCandidate(
+            id: 12, frame: CGRect(x: 100, y: 100, width: 400, height: 300), ownerPID: 60, layer: 0, alpha: 0,
+            ownerName: "Hidden"),
+        WindowCandidate(
+            id: 13, frame: CGRect(x: 100, y: 100, width: 800, height: 600), ownerPID: 70, layer: 0, ownerName: "Safari"),
+        WindowCandidate(
+            id: 14, frame: CGRect(x: 0, y: 0, width: 2560, height: 1440), ownerPID: 80, layer: 0, ownerName: "Finder"),
     ]
 
     @Test func picksTheFrontmostOrdinaryWindowSkippingLucidMenusAndHiddenWindows() {
@@ -219,7 +238,11 @@ struct SeededGenerator: RandomNumberGenerator {
             kCGWindowBounds as String: CGRect(x: -1728, y: 323, width: 800, height: 600).dictionaryRepresentation,
         ]
         let window = WindowCandidate(windowInfo: info)
-        #expect(window == WindowCandidate(id: 77, frame: CGRect(x: -1728, y: 323, width: 800, height: 600), ownerPID: 123, layer: 0, ownerName: "Notes"))
+        #expect(
+            window
+                == WindowCandidate(
+                    id: 77, frame: CGRect(x: -1728, y: 323, width: 800, height: 600), ownerPID: 123, layer: 0,
+                    ownerName: "Notes"))
         #expect(WindowCandidate(windowInfo: [:]) == nil)
     }
 }
@@ -227,7 +250,7 @@ struct SeededGenerator: RandomNumberGenerator {
 @Suite struct ShortcutTests {
     @Test func defaultIsCommandShiftSix() {
         #expect(Shortcut.defaultScreenshot.description == "⇧⌘6")
-        #expect(Shortcut.defaultScreenshot.carbonModifiers == UInt32(0x0100 | 0x0200)) // cmdKey | shiftKey
+        #expect(Shortcut.defaultScreenshot.carbonModifiers == UInt32(0x0100 | 0x0200))  // cmdKey | shiftKey
         #expect(Shortcut.defaultScreenshot.isValid)
     }
 
@@ -270,10 +293,11 @@ struct SeededGenerator: RandomNumberGenerator {
     }
 
     func image(width: Int, height: Int) throws -> CGImage {
-        let context = try #require(CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
+        let context = try #require(
+            CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
         context.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.9, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return try #require(context.makeImage())
@@ -282,7 +306,8 @@ struct SeededGenerator: RandomNumberGenerator {
     @Test func savesAFullResolutionPNGThatRemembersItsRetinaScale() throws {
         let (library, folder) = try makeLibrary()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let item = try library.save(image(width: 800, height: 600), scale: 2, at: Date(timeIntervalSince1970: 1_798_815_903))
+        let item = try library.save(
+            image(width: 800, height: 600), scale: 2, at: Date(timeIntervalSince1970: 1_798_815_903))
 
         #expect(item.pixelSize == PixelSize(width: 800, height: 600))
         #expect(library.items.map(\.name) == [item.name])
@@ -298,7 +323,8 @@ struct SeededGenerator: RandomNumberGenerator {
         defer { try? FileManager.default.removeItem(at: folder) }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
-        let date = try #require(calendar.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 17, minute: 5, second: 3)))
+        let date = try #require(
+            calendar.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 17, minute: 5, second: 3)))
         let first = try library.save(image(width: 4, height: 4), scale: 1, at: date)
         let second = try library.save(image(width: 4, height: 4), scale: 1, at: date)
         #expect(first.url.lastPathComponent == "Lucid 2027-01-01 at 17.05.03.png")
@@ -337,6 +363,8 @@ struct SeededGenerator: RandomNumberGenerator {
         let error = CaptureError(refused)
         #expect(error == .screenRecordingDenied)
         #expect(error.recoverySuggestion?.contains("System Settings") == true)
-        #expect(CaptureError(NSError(domain: "other", code: 1)) == .failed(NSError(domain: "other", code: 1).localizedDescription))
+        #expect(
+            CaptureError(NSError(domain: "other", code: 1))
+                == .failed(NSError(domain: "other", code: 1).localizedDescription))
     }
 }

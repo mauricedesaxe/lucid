@@ -27,19 +27,23 @@ public struct LibraryView: View {
                 ContentUnavailableView(
                     "No Captures Yet",
                     systemImage: "photo.on.rectangle.angled",
-                    description: Text("Press \(screenshots.shortcut.description) or choose New Screenshot or New Recording from the menu bar. Captures are saved on this Mac only.")
+                    description: Text(
+                        "Press \(screenshots.shortcut.description) or choose New Screenshot or New Recording from the menu bar. Captures are saved on this Mac only."
+                    )
                 )
             } else {
                 ScrollViewReader { proxy in
                     List(entries) { entry in
                         switch entry {
                         case .screenshot(let item):
-                            LibraryRow(item: item, marksRevision: library.marksRevision(for: item)) { action in perform(action, on: item) }
-                                .contextMenu {
-                                    ForEach(LibraryAction.allCases) { action in
-                                        Button(action.title) { perform(action, on: item) }
-                                    }
+                            LibraryRow(item: item, marksRevision: library.marksRevision(for: item)) { action in
+                                perform(action, on: item)
+                            }
+                            .contextMenu {
+                                ForEach(LibraryAction.allCases) { action in
+                                    Button(action.title) { perform(action, on: item) }
                                 }
+                            }
                         case .recording(let recording):
                             RecordingRow(recording: recording) { screenshots.openRecordingEditor(for: recording) }
                         }
@@ -52,7 +56,9 @@ public struct LibraryView: View {
             }
         }
         .frame(minWidth: 560, minHeight: 320)
-        .task(id: [screenshots.libraryOpenings, recordings?.libraryVersion ?? 0]) { savedRecordings = recordings?.library.recordings() ?? [] }
+        .task(id: [screenshots.libraryOpenings, recordings?.libraryVersion ?? 0]) {
+            savedRecordings = recordings?.library.recordings() ?? []
+        }
         .alert("Lucid", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK") { failure = nil }
         } message: {
@@ -190,13 +196,18 @@ struct Thumbnail: View {
         } else {
             data = nil
         }
-        guard let source = data.map({ CGImageSourceCreateWithData($0, nil) }) ?? CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard
+            let source = data.map({ CGImageSourceCreateWithData($0, nil) })
+                ?? CGImageSourceCreateWithURL(url as CFURL, nil)
+        else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
             kCGImageSourceCreateThumbnailWithTransform: true,
         ]
-        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
         return NSImage(cgImage: thumbnail, size: .zero)
     }
 }

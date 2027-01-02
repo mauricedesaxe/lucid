@@ -73,7 +73,9 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         guard session.canAddInput(input) else { throw Failure.cannotUse(camera.localizedName) }
         session.addInput(input)
         let size = try Self.configure(camera)
-        video.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        video.videoSettings = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        ]
         guard session.canAddOutput(video) else { throw Failure.cannotUse(camera.localizedName) }
         session.addOutput(video)
         if microphone {
@@ -86,7 +88,9 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
                 AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false,
                 AVLinearPCMIsBigEndianKey: false,
             ]
-            guard session.canAddInput(input), session.canAddOutput(output) else { throw Failure.cannotUse(device.localizedName) }
+            guard session.canAddInput(input), session.canAddOutput(output) else {
+                throw Failure.cannotUse(device.localizedName)
+            }
             session.addInput(input)
             session.addOutput(output)
             audio = output
@@ -95,8 +99,10 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         }
         session.commitConfiguration()
 
-        writer = try RecordingWriter(url: url, options: .init(
-            size: size, frameRate: Self.frameRate, systemAudio: false, microphone: microphone))
+        writer = try RecordingWriter(
+            url: url,
+            options: .init(
+                size: size, frameRate: Self.frameRate, systemAudio: false, microphone: microphone))
         super.init()
         video.setSampleBufferDelegate(self, queue: queue)
         audio?.setSampleBufferDelegate(self, queue: queue)
@@ -113,9 +119,14 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             .filter { format in
                 let size = dimensions(format)
                 return size.width <= 1920 && size.height <= 1080
-                    && format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= rate && rate <= $0.maxFrameRate }
+                    && format.videoSupportedFrameRateRanges.contains {
+                        $0.minFrameRate <= rate && rate <= $0.maxFrameRate
+                    }
             }
-            .max { Int(dimensions($0).width) * Int(dimensions($0).height) < Int(dimensions($1).width) * Int(dimensions($1).height) }
+            .max {
+                Int(dimensions($0).width) * Int(dimensions($0).height) < Int(dimensions($1).width)
+                    * Int(dimensions($1).height)
+            }
         if let best {
             try camera.lockForConfiguration()
             camera.activeFormat = best
@@ -131,12 +142,15 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     func start() async throws {
         let center = NotificationCenter.default
         observers = [
-            center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in
+            center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) {
+                [weak self] note in
                 guard let self else { return }
-                let reason = (note.userInfo?[AVCaptureSessionErrorKey] as? NSError)?.localizedDescription ?? "unknown error"
+                let reason =
+                    (note.userInfo?[AVCaptureSessionErrorKey] as? NSError)?.localizedDescription ?? "unknown error"
                 queue.async { self.fail(Failure.stopped(reason)) }
             },
-            center.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: camera, queue: nil) { [weak self] _ in
+            center.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: camera, queue: nil) {
+                [weak self] _ in
                 guard let self else { return }
                 queue.async { self.fail(Failure.disconnected) }
             },
@@ -178,7 +192,9 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         }
     }
 
-    func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+    func captureOutput(
+        _ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection
+    ) {
         guard sample.isValid, !failed, let sample = onHostClock(sample) else { return }
         if output === video {
             guard let frame = sample.imageBuffer else { return }
@@ -197,11 +213,13 @@ final class CameraRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let pts = sample.presentationTimeStamp
         let shift = CMSyncConvertTime(pts, from: clock, to: host) - pts
         guard shift != .zero else { return sample }
-        guard let timings = try? sample.sampleTimingInfos().map({ timing in
-            CMSampleTimingInfo(
-                duration: timing.duration, presentationTimeStamp: timing.presentationTimeStamp + shift,
-                decodeTimeStamp: timing.decodeTimeStamp.isValid ? timing.decodeTimeStamp + shift : .invalid)
-        }) else { return nil }
+        guard
+            let timings = try? sample.sampleTimingInfos().map({ timing in
+                CMSampleTimingInfo(
+                    duration: timing.duration, presentationTimeStamp: timing.presentationTimeStamp + shift,
+                    decodeTimeStamp: timing.decodeTimeStamp.isValid ? timing.decodeTimeStamp + shift : .invalid)
+            })
+        else { return nil }
         return try? CMSampleBuffer(copying: sample, withNewTiming: timings)
     }
 

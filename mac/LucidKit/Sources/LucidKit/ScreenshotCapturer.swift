@@ -63,20 +63,26 @@ public struct ScreenshotCapturer: Sendable {
             let ownApp = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
             switch target {
             case .display(let id):
-                guard let display = content.displays.first(where: { $0.displayID == id }) else { throw CaptureError.displayGone }
+                guard let display = content.displays.first(where: { $0.displayID == id }) else {
+                    throw CaptureError.displayGone
+                }
                 let filter = SCContentFilter(display: display, excludingApplications: ownApp, exceptingWindows: [])
                 let configuration = Self.configuration(filter: filter, size: nil)
                 return try await Self.shoot(filter: filter, configuration: configuration)
 
             case .region(let region):
-                guard let display = content.displays.first(where: { $0.displayID == region.displayID }) else { throw CaptureError.displayGone }
+                guard let display = content.displays.first(where: { $0.displayID == region.displayID }) else {
+                    throw CaptureError.displayGone
+                }
                 let filter = SCContentFilter(display: display, excludingApplications: ownApp, exceptingWindows: [])
                 let configuration = Self.configuration(filter: filter, size: region.pixelSize)
                 configuration.sourceRect = region.sourceRect
                 return try await Self.shoot(filter: filter, configuration: configuration)
 
             case .window(let id):
-                guard let window = content.windows.first(where: { $0.windowID == id }) else { throw CaptureError.windowGone }
+                guard let window = content.windows.first(where: { $0.windowID == id }) else {
+                    throw CaptureError.windowGone
+                }
                 let filter = SCContentFilter(desktopIndependentWindow: window)
                 let configuration = Self.configuration(filter: filter, size: nil)
                 configuration.ignoreShadowsSingleWindow = true

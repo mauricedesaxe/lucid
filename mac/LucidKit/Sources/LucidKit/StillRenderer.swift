@@ -23,7 +23,9 @@ public struct StyledStill: @unchecked Sendable {
 
     /// The screenshot pixels the card shows, y down from the top.
     public var cardSourceRect: CGRect {
-        CGRect(origin: cardOrigin, size: CGSize(width: layout.content.width / layout.scale, height: layout.content.height / layout.scale))
+        CGRect(
+            origin: cardOrigin,
+            size: CGSize(width: layout.content.width / layout.scale, height: layout.content.height / layout.scale))
     }
 
     /// The canvas pixel over a screenshot pixel.
@@ -46,7 +48,9 @@ public struct BalanceCrop: Equatable, Sendable {
 
     /// The screenshot pixels the balanced card shows, margin included; it can reach past the screenshot's edges.
     public var sourceRect: CGRect {
-        CGRect(x: bounds.x - inset, y: bounds.y - inset, width: bounds.width + 2 * inset, height: bounds.height + 2 * inset)
+        CGRect(
+            x: bounds.x - inset, y: bounds.y - inset, width: bounds.width + 2 * inset, height: bounds.height + 2 * inset
+        )
     }
 }
 
@@ -54,28 +58,39 @@ public struct BalanceCrop: Equatable, Sendable {
 public enum StillRenderer {
     static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     /// One Core Image context for every render; it is safe to share across threads and costly to create.
-    static let ciContext = CIContext(options: [.workingColorSpace: colorSpace, .outputColorSpace: colorSpace, .cacheIntermediates: false])
+    static let ciContext = CIContext(options: [
+        .workingColorSpace: colorSpace, .outputColorSpace: colorSpace, .cacheIntermediates: false,
+    ])
 
     /// Styles `source`, a screenshot taken at `scale` pixels per point, with `marks` burned in first.
     /// `wallpaper` is used only by the wallpaper background; without one it falls back to the first gradient.
-    public static func render(_ source: CGImage, marks: [StillMark] = [], scale: CGFloat, style: StillStyle, wallpaper: CGImage? = nil) -> StyledStill? {
+    public static func render(
+        _ source: CGImage, marks: [StillMark] = [], scale: CGFloat, style: StillStyle, wallpaper: CGImage? = nil
+    ) -> StyledStill? {
         guard let redacted = StillMarkRenderer.burn(marks, into: source) else { return nil }
         let crop = style.balance ? balanceCrop(source) : nil
         guard let card = balanced(redacted, crop: crop) else { return nil }
-        return render(card: card, cardOrigin: crop?.cardOrigin ?? .zero, scale: scale, style: style, wallpaper: wallpaper)
+        return render(
+            card: card, cardOrigin: crop?.cardOrigin ?? .zero, scale: scale, style: style, wallpaper: wallpaper)
     }
 
     /// Styles a card that is already redacted and balanced, or the redacted screenshot itself when balance is off,
     /// so the editor can reuse them while other controls change.
-    static func render(card redacted: RedactedImage, cardOrigin: CGPoint, scale: CGFloat, style rawStyle: StillStyle, wallpaper: CGImage?) -> StyledStill? {
+    static func render(
+        card redacted: RedactedImage, cardOrigin: CGPoint, scale: CGFloat, style rawStyle: StillStyle,
+        wallpaper: CGImage?
+    ) -> StyledStill? {
         let card = redacted.image
         let style = rawStyle.clamped
-        let layout = StillComposition.layout(content: PixelSize(width: card.width, height: card.height), aspect: style.aspect)
+        let layout = StillComposition.layout(
+            content: PixelSize(width: card.width, height: card.height), aspect: style.aspect)
         let canvas = layout.canvas
-        guard let context = CGContext(
-            data: nil, width: canvas.width, height: canvas.height, bitsPerComponent: 8, bytesPerRow: 0,
-            space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard
+            let context = CGContext(
+                data: nil, width: canvas.width, height: canvas.height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else { return nil }
         context.interpolationQuality = .high
         let bounds = CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height)
 
@@ -95,7 +110,9 @@ public enum StillRenderer {
             let padding = CGFloat(layout.padding)
             let blur = padding * 0.5 * style.shadow
             let offset = padding * 0.12 * style.shadow
-            context.setShadow(offset: CGSize(width: 0, height: -offset), blur: blur, color: RGBA(red: 0, green: 0, blue: 0, alpha: 0.2 + 0.35 * style.shadow).cgColor)
+            context.setShadow(
+                offset: CGSize(width: 0, height: -offset), blur: blur,
+                color: RGBA(red: 0, green: 0, blue: 0, alpha: 0.2 + 0.35 * style.shadow).cgColor)
             // Drawn as one layer, so the shadow follows the card's own shape, transparent window corners included.
             context.beginTransparencyLayer(auxiliaryInfo: nil)
         }
@@ -106,7 +123,8 @@ public enum StillRenderer {
         context.restoreGState()
 
         guard let image = context.makeImage() else { return nil }
-        return StyledStill(image: image, scale: style.aspect.fixedSize == nil ? scale : 1, layout: layout, cardOrigin: cardOrigin)
+        return StyledStill(
+            image: image, scale: style.aspect.fixedSize == nil ? scale : 1, layout: layout, cardOrigin: cardOrigin)
     }
 
     /// Trims the screenshot's empty borders and gives the content even margins of the same colour.
@@ -153,11 +171,15 @@ public enum StillRenderer {
         context.setFillColor(crop.border.rgba.cgColor)
         context.fill(CGRect(x: 0, y: 0, width: size.width, height: size.height))
         // Core Graphics counts y up from the bottom of the card.
-        context.draw(trimmed, in: CGRect(x: kept.minX - card.minX, y: card.maxY - kept.maxY, width: kept.width, height: kept.height))
+        context.draw(
+            trimmed,
+            in: CGRect(x: kept.minX - card.minX, y: card.maxY - kept.maxY, width: kept.width, height: kept.height))
         return context.makeImage()
     }
 
-    static func drawBackground(_ background: StillBackground, wallpaper: CGImage?, in context: CGContext, bounds: CGRect) {
+    static func drawBackground(
+        _ background: StillBackground, wallpaper: CGImage?, in context: CGContext, bounds: CGRect
+    ) {
         switch background {
         case .transparent:
             context.clear(bounds)
@@ -177,7 +199,8 @@ public enum StillRenderer {
 
     static func drawGradient(_ preset: GradientPreset, in context: CGContext, bounds: CGRect) {
         let colors = preset.colors
-        let gradient = CGGradient(colorsSpace: colorSpace, colors: [colors.start.cgColor, colors.end.cgColor] as CFArray, locations: [0, 1])!
+        let gradient = CGGradient(
+            colorsSpace: colorSpace, colors: [colors.start.cgColor, colors.end.cgColor] as CFArray, locations: [0, 1])!
         context.drawLinearGradient(
             gradient, start: CGPoint(x: bounds.minX, y: bounds.maxY), end: CGPoint(x: bounds.maxX, y: bounds.minY),
             options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
@@ -191,11 +214,13 @@ public enum StillRenderer {
         let scaled = input.transformed(by: CGAffineTransform(scaleX: fill, y: fill))
         let dx = (scaled.extent.width - size.width) / 2
         let dy = (scaled.extent.height - size.height) / 2
-        let placed = scaled.transformed(by: CGAffineTransform(translationX: -scaled.extent.minX - dx, y: -scaled.extent.minY - dy))
+        let placed = scaled.transformed(
+            by: CGAffineTransform(translationX: -scaled.extent.minX - dx, y: -scaled.extent.minY - dy))
         let radius = max(size.width, size.height) * 0.03
         // Clamping first keeps the blur from fading the edges to transparent.
         let blurred = placed.clampedToExtent().applyingGaussianBlur(sigma: radius)
-        return ciContext.createCGImage(blurred, from: CGRect(origin: .zero, size: size), format: .RGBA8, colorSpace: colorSpace)
+        return ciContext.createCGImage(
+            blurred, from: CGRect(origin: .zero, size: size), format: .RGBA8, colorSpace: colorSpace)
     }
 
     /// The styled image as PNG bytes, recording its density so it opens at its point size.
@@ -210,9 +235,12 @@ public enum StillRenderer {
 
     static func pngData(_ image: CGImage, scale: CGFloat) -> Data? {
         let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+            return nil
+        }
         let dpi = 72 * scale
-        CGImageDestinationAddImage(destination, image, [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi] as CFDictionary)
+        CGImageDestinationAddImage(
+            destination, image, [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi] as CFDictionary)
         return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 }

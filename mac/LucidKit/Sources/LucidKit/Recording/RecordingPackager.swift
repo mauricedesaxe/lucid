@@ -83,7 +83,9 @@ public enum RecordingPackager {
         /// nil when Lucid quit before the camera's writer finished.
         public var result: Swift.Result<RecordingWriter.Result, any Error>?
 
-        public init(device: String, options: RecordingWriter.Options, result: Swift.Result<RecordingWriter.Result, any Error>?) {
+        public init(
+            device: String, options: RecordingWriter.Options, result: Swift.Result<RecordingWriter.Result, any Error>?
+        ) {
             self.device = device
             self.options = options
             self.result = result
@@ -135,7 +137,8 @@ public enum RecordingPackager {
             }
         }
         await makeFastStart(video)
-        let fastStart = await attempt(videoFile) { try MP4Boxes.isFastStart(video) && !MP4Boxes.isFragmented(video) } ?? false
+        let fastStart =
+            await attempt(videoFile) { try MP4Boxes.isFastStart(video) && !MP4Boxes.isFragmented(video) } ?? false
         let asset = AVURLAsset(url: video)
         var duration = input.duration ?? 0
         if input.duration == nil, let length = try? await asset.load(.duration), length.isNumeric {
@@ -143,19 +146,23 @@ public enum RecordingPackager {
         }
         var audioTracks = input.audioTracks ?? []
         if input.audioTracks == nil { audioTracks = await audioTracksIn(asset, options: input.options) }
-        let audio = await attempt(audioFile) { try await exportAudio(from: asset, to: input.folder.appending(path: audioFile)) } ?? false
+        let audio =
+            await attempt(audioFile) { try await exportAudio(from: asset, to: input.folder.appending(path: audioFile)) }
+            ?? false
         // Keyframes are meant for sharing, so they are made only once the recording's masks are known.
-        let keyframes = await attempt(keyframesFile) {
-            try await writeKeyframes(
-                from: asset, duration: duration, annotations: try RecordingExporter.marks(in: input.folder),
-                to: input.folder.appending(path: keyframesFile))
-        } ?? nil
+        let keyframes =
+            await attempt(keyframesFile) {
+                try await writeKeyframes(
+                    from: asset, duration: duration, annotations: try RecordingExporter.marks(in: input.folder),
+                    to: input.folder.appending(path: keyframesFile))
+            } ?? nil
         var cursorSaved = false
         if let cursor = input.cursor {
-            cursorSaved = await attempt(cursorFile) {
-                try RecordingManifest.encoder().encode(cursor).write(to: input.folder.appending(path: cursorFile))
-                return true
-            } ?? false
+            cursorSaved =
+                await attempt(cursorFile) {
+                    try RecordingManifest.encoder().encode(cursor).write(to: input.folder.appending(path: cursorFile))
+                    return true
+                } ?? false
         } else if input.target.kind != .camera {
             missing.append("\(cursorFile): Lucid quit before the pointer track was saved.")
         }
@@ -167,7 +174,8 @@ public enum RecordingPackager {
                 await makeFastStart(url, copyName: cameraFastStartFile)
                 guard await hasPlayableVideo(url) else { throw Failure.nothingRecorded }
                 return RecordingManifest.Camera(
-                    file: cameraFile, device: file.device, width: file.options.size.width, height: file.options.size.height,
+                    file: cameraFile, device: file.device, width: file.options.size.width,
+                    height: file.options.size.height,
                     frameRate: file.options.frameRate, codec: "h264",
                     fastStart: try MP4Boxes.isFastStart(url) && !MP4Boxes.isFragmented(url),
                     frames: try? file.result?.get().counts)
@@ -203,7 +211,8 @@ public enum RecordingPackager {
         if (try? MP4Boxes.isFastStart(video) && !MP4Boxes.isFragmented(video)) == true { return }
         let copy = video.deletingLastPathComponent().appending(path: copyName)
         try? FileManager.default.removeItem(at: copy)
-        guard let export = AVAssetExportSession(asset: AVURLAsset(url: video), presetName: AVAssetExportPresetPassthrough)
+        guard
+            let export = AVAssetExportSession(asset: AVURLAsset(url: video), presetName: AVAssetExportPresetPassthrough)
         else { return }
         export.shouldOptimizeForNetworkUse = true
         do {
@@ -234,7 +243,8 @@ public enum RecordingPackager {
         let composition = AVMutableComposition()
         for track in tracks {
             let range = try await track.load(.timeRange)
-            let lane = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            let lane = composition.addMutableTrack(
+                withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
             try lane?.insertTimeRange(range, of: track, at: range.start)
         }
         guard let export = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetAppleM4A) else {
@@ -256,7 +266,8 @@ public enum RecordingPackager {
     @discardableResult
     public static func rewriteKeyframes(in folder: URL) async throws -> RecordingManifest {
         let manifestURL = folder.appending(path: RecordingManifest.fileName)
-        var manifest = try RecordingManifest.decoder().decode(RecordingManifest.self, from: Data(contentsOf: manifestURL))
+        var manifest = try RecordingManifest.decoder().decode(
+            RecordingManifest.self, from: Data(contentsOf: manifestURL))
         let url = folder.appending(path: keyframesFile)
         manifest.missing.removeAll { $0.hasPrefix("\(keyframesFile): ") }
         do {
@@ -275,7 +286,9 @@ public enum RecordingPackager {
     /// Up to 100 stills spread evenly through the recording, at most one every 2 seconds, in
     /// one grid of tiles that fit 320 by 320 pixels. Each still has the marks shown at its time
     /// burned in, masks first, as export.mp4 has them.
-    static func writeKeyframes(from asset: AVURLAsset, duration: Double, annotations: RecordingAnnotations?, to url: URL) async throws
+    static func writeKeyframes(
+        from asset: AVURLAsset, duration: Double, annotations: RecordingAnnotations?, to url: URL
+    ) async throws
         -> RecordingManifest.Keyframes?
     {
         guard duration > 0 else { return nil }
@@ -300,9 +313,10 @@ public enum RecordingPackager {
         let columns = min(10, images.count)
         let rows = (images.count + columns - 1) / columns
         let tile = (width: first.width, height: first.height)
-        guard let context = CGContext(
-            data: nil, width: tile.width * columns, height: tile.height * rows, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        guard
+            let context = CGContext(
+                data: nil, width: tile.width * columns, height: tile.height * rows, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { throw WebP.Failure.cannotDraw }
         context.setFillColor(CGColor(gray: 0, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
@@ -315,7 +329,8 @@ public enum RecordingPackager {
         }
         guard let sheet = context.makeImage() else { throw WebP.Failure.cannotDraw }
         try WebP.encode(sheet).write(to: url, options: .atomic)
-        return .init(file: keyframesFile, columns: columns, tileWidth: tile.width, tileHeight: tile.height, times: times)
+        return .init(
+            file: keyframesFile, columns: columns, tileWidth: tile.width, tileHeight: tile.height, times: times)
     }
 
     /// How long one frame lasts at the video's nominal rate; a thirtieth of a second when unknown.

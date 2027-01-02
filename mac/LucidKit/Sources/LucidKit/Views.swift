@@ -79,9 +79,11 @@ struct PermissionRow: View {
                 HStack {
                     Text(permission.title).font(.headline)
                     Spacer()
-                    Label(state.label, systemImage: state.isGranted ? "checkmark.circle.fill" : "exclamationmark.circle")
-                        .foregroundStyle(state.isGranted ? .green : .orange)
-                        .font(.subheadline)
+                    Label(
+                        state.label, systemImage: state.isGranted ? "checkmark.circle.fill" : "exclamationmark.circle"
+                    )
+                    .foregroundStyle(state.isGranted ? .green : .orange)
+                    .font(.subheadline)
                 }
                 Text(permission.purpose)
                     .fixedSize(horizontal: false, vertical: true)
@@ -183,9 +185,12 @@ public struct SettingsView: View {
                 }
                 LabeledContent("Library folder") {
                     HStack {
-                        Text(screenshots.library.folder.path(percentEncoded: false).replacingOccurrences(of: NSHomeDirectory(), with: "~"))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
+                        Text(
+                            screenshots.library.folder.path(percentEncoded: false).replacingOccurrences(
+                                of: NSHomeDirectory(), with: "~")
+                        )
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                         Button("Show in Finder") { screenshots.library.revealFolder() }
                             .controlSize(.small)
                     }

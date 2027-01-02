@@ -18,10 +18,13 @@ import UniformTypeIdentifiers
         let store = StillStyleStore(defaults: defaults)
         store.save(style)
         let model = StillEditorModel(item: item, library: library, store: store)
-        return (model, library, item, {
-            try? FileManager.default.removeItem(at: folder)
-            defaults.removePersistentDomain(forName: suite)
-        })
+        return (
+            model, library, item,
+            {
+                try? FileManager.default.removeItem(at: folder)
+                defaults.removePersistentDomain(forName: suite)
+            }
+        )
     }
 
     @Test func exportSavesAStyledCopyBesideTheUntouchedOriginal() async throws {
@@ -48,16 +51,20 @@ import UniformTypeIdentifiers
         defer { pasteboard.releaseGlobally() }
         await model.copy(to: pasteboard)
         let data = try #require(pasteboard.data(forType: .png))
-        let image = try #require(CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        let image = try #require(
+            CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
         #expect(image.width == image.height)
         #expect(try #require(PixelBuffer(image)).pixel(x: 0, y: 0).a == 0)
         #expect(model.status?.hasPrefix("Copied") == true)
     }
 
     @Test func aMissingFileShowsAnErrorInsteadOfCrashing() throws {
-        let library = CaptureLibrary(folder: FileManager.default.temporaryDirectory.appending(path: "LucidKitTests-\(UUID().uuidString)"))
+        let library = CaptureLibrary(
+            folder: FileManager.default.temporaryDirectory.appending(path: "LucidKitTests-\(UUID().uuidString)"))
         let gone = LucidKit.LibraryItem(url: library.folder.appending(path: "gone.png"), created: .now, pixelSize: nil)
-        let model = StillEditorModel(item: gone, library: library, store: StillStyleStore(defaults: UserDefaults(suiteName: "LucidKitTests.\(UUID().uuidString)")!))
+        let model = StillEditorModel(
+            item: gone, library: library,
+            store: StillStyleStore(defaults: UserDefaults(suiteName: "LucidKitTests.\(UUID().uuidString)")!))
         #expect(model.failure?.contains("gone.png") == true)
         #expect(model.rendered == nil)
         #expect(!model.canRender)

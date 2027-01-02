@@ -74,13 +74,17 @@ final class PickerState {
 
     /// The ordinary windows on screen, front to back, read once per open so the overlays are not among them.
     func refreshWindows() {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let list =
+            CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
         windows = list.compactMap(WindowCandidate.init(windowInfo:))
     }
 
     /// The selection clipped to the display it started on, in AppKit global points.
     var selection: CGRect? {
-        guard let dragStart, let dragCurrent, let dragDisplay, let display = layout.display(id: dragDisplay) else { return nil }
+        guard let dragStart, let dragCurrent, let dragDisplay, let display = layout.display(id: dragDisplay) else {
+            return nil
+        }
         let rect = CGRect(
             x: min(dragStart.x, dragCurrent.x), y: min(dragStart.y, dragCurrent.y),
             width: abs(dragStart.x - dragCurrent.x), height: abs(dragStart.y - dragCurrent.y)
@@ -92,7 +96,8 @@ final class PickerState {
         mouse = point
         hoveredDisplay = layout.display(containing: point)?.id
         let cgPoint = layout.coreGraphicsPoint(fromAppKit: point)
-        hoveredWindow = WindowPicking.window(at: cgPoint, in: windows, excluding: ProcessInfo.processInfo.processIdentifier)
+        hoveredWindow = WindowPicking.window(
+            at: cgPoint, in: windows, excluding: ProcessInfo.processInfo.processIdentifier)
     }
 
     func mouseDown(at point: CGPoint) {
@@ -143,7 +148,8 @@ final class PickerOverlayWindow: NSPanel {
     init(screen: NSScreen, display: DisplayInfo, state: PickerState) {
         self.state = state
         displayID = display.id
-        super.init(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init(
+            contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         becomesKeyOnlyIfNeeded = false
         isFloatingPanel = true
         hidesOnDeactivate = false
@@ -164,7 +170,7 @@ final class PickerOverlayWindow: NSPanel {
     override var canBecomeMain: Bool { true }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { // Escape
+        if event.keyCode == 53 {  // Escape
             state.finish?(nil)
         } else if let character = event.charactersIgnoringModifiers?.first, let mode = CaptureMode(key: character) {
             state.switchMode(mode)
@@ -201,7 +207,9 @@ final class PickerContentView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeAlways, .inVisibleRect, .cursorUpdate], owner: self))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds, options: [.mouseMoved, .activeAlways, .inVisibleRect, .cursorUpdate], owner: self))
     }
 
     override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
@@ -264,7 +272,9 @@ struct PickerOverlayView: View {
 
     /// A rectangle in AppKit global points, in this overlay's top-left coordinates.
     private func local(_ rect: CGRect) -> CGRect {
-        CGRect(x: rect.minX - display.frame.minX, y: display.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
+        CGRect(
+            x: rect.minX - display.frame.minX, y: display.frame.maxY - rect.maxY, width: rect.width, height: rect.height
+        )
     }
 
     private var localSelection: CGRect? {
@@ -302,7 +312,10 @@ struct PickerModeBar: View {
                         Label("\(mode.title)  \(String(mode.key))", systemImage: mode.systemImage)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(state.mode == mode ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                            .background(
+                                state.mode == mode ? Color.accentColor : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
                             .foregroundStyle(state.mode == mode ? Color.white : Color.primary)
                             .contentShape(Rectangle())
                     }
@@ -331,8 +344,9 @@ extension NSScreen {
 extension DisplayLayout {
     /// The displays attached now, as AppKit reports them.
     @MainActor public static var current: DisplayLayout {
-        DisplayLayout(displays: NSScreen.screens.map {
-            DisplayInfo(id: $0.displayID, frame: $0.frame, scale: $0.backingScaleFactor)
-        })
+        DisplayLayout(
+            displays: NSScreen.screens.map {
+                DisplayInfo(id: $0.displayID, frame: $0.frame, scale: $0.backingScaleFactor)
+            })
     }
 }

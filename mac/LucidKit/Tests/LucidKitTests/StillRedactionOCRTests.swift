@@ -12,11 +12,16 @@ import Vision
 @MainActor
 @Suite struct StillRedactionOCRTests {
     /// Where the email and key sit on the 1800 x 1176 fixture, with a few pixels to spare.
-    static let emailMask = StillMark(shape: .mask(NormalizedRect(x: 0.118, y: 0.232, width: 0.254, height: 0.049), .solid), color: RGBA(hex: 0x1C1C1E))
-    static let keyMask = StillMark(shape: .mask(NormalizedRect(x: 0.400, y: 0.232, width: 0.297, height: 0.049), .pixelate), color: RGBA(hex: 0x1C1C1E))
+    static let emailMask = StillMark(
+        shape: .mask(NormalizedRect(x: 0.118, y: 0.232, width: 0.254, height: 0.049), .solid),
+        color: RGBA(hex: 0x1C1C1E))
+    static let keyMask = StillMark(
+        shape: .mask(NormalizedRect(x: 0.400, y: 0.232, width: 0.297, height: 0.049), .pixelate),
+        color: RGBA(hex: 0x1C1C1E))
     /// Points at the button without covering its label.
     static let arrow = StillMark(
-        shape: .arrow(tail: NormalizedPoint(x: 0.26, y: 0.38), head: NormalizedPoint(x: 0.16, y: 0.33)), color: RGBA(hex: 0xFF3B30)
+        shape: .arrow(tail: NormalizedPoint(x: 0.26, y: 0.38), head: NormalizedPoint(x: 0.16, y: 0.33)),
+        color: RGBA(hex: 0xFF3B30)
     )
     static let marks = [arrow, emailMask, keyMask]
 
@@ -40,14 +45,18 @@ import Vision
     }
 
     static func image(_ data: Data) throws -> CGImage {
-        try #require(CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        try #require(
+            CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
     }
 
     @Test func visionReadsTheSecretsWhenNothingIsMasked() async throws {
         let fixture = try Fixture.load("window-export-csv")
         let lines = try await Self.read(fixture.image)
-        #expect(Self.leaks(lines).count == Self.secrets.count, "Vision must read every secret on the unmasked fixture, or the gate proves nothing: \(lines)")
-        let unmasked = try #require(StillRenderer.render(fixture.image, marks: [Self.arrow], scale: fixture.scale, style: .standard))
+        #expect(
+            Self.leaks(lines).count == Self.secrets.count,
+            "Vision must read every secret on the unmasked fixture, or the gate proves nothing: \(lines)")
+        let unmasked = try #require(
+            StillRenderer.render(fixture.image, marks: [Self.arrow], scale: fixture.scale, style: .standard))
         #expect(!Self.leaks(try await Self.read(unmasked.image)).isEmpty)
     }
 
@@ -59,8 +68,12 @@ import Vision
         let fixture = try Fixture.load("window-export-csv")
         let item = try library.save(fixture.image, scale: fixture.scale, at: Date(timeIntervalSince1970: 1_798_815_903))
         let original = try Data(contentsOf: item.url)
-        try StillAnnotations(image: AnnotatedImage(name: item.url.lastPathComponent, width: fixture.image.width, height: fixture.image.height), marks: Self.marks)
-            .write(for: item.url)
+        try StillAnnotations(
+            image: AnnotatedImage(
+                name: item.url.lastPathComponent, width: fixture.image.width, height: fixture.image.height),
+            marks: Self.marks
+        )
+        .write(for: item.url)
         let suite = "LucidKitTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -86,7 +99,8 @@ import Vision
         #expect(libraryBoard.string(forType: .fileURL) == nil)
 
         // The library's own thumbnail code, asked for a size Vision can read.
-        let thumbnail = try #require(await Thumbnail.load(item.url, maxPixelSize: 1800)?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let thumbnail = try #require(
+            await Thumbnail.load(item.url, maxPixelSize: 1800)?.cgImage(forProposedRect: nil, context: nil, hints: nil))
         exports.append(("library thumbnail", thumbnail))
 
         for (name, image) in exports {
@@ -104,8 +118,12 @@ import Vision
         let library = CaptureLibrary(folder: folder)
         let fixture = try Fixture.load("window-export-csv")
         let item = try library.save(fixture.image, scale: fixture.scale)
-        try StillAnnotations(image: AnnotatedImage(name: item.url.lastPathComponent, width: fixture.image.width, height: fixture.image.height), marks: Self.marks)
-            .write(for: item.url)
+        try StillAnnotations(
+            image: AnnotatedImage(
+                name: item.url.lastPathComponent, width: fixture.image.width, height: fixture.image.height),
+            marks: Self.marks
+        )
+        .write(for: item.url)
         let lines = try await StillText.recognize(try StillMarkRenderer.redacted(at: item.url).image)
         #expect(Self.leaks(lines).isEmpty, "\(lines)")
         #expect(Self.readsLabel(lines), "\(lines)")
@@ -117,7 +135,8 @@ import Vision
         let library = CaptureLibrary(folder: folder)
         let fixture = try Fixture.load("window-export-csv")
         let item = try library.save(fixture.image, scale: fixture.scale)
-        try Data("{\"schema\":\"lucid.annotations\",\"version\":99}".utf8).write(to: StillAnnotations.url(for: item.url))
+        try Data("{\"schema\":\"lucid.annotations\",\"version\":99}".utf8).write(
+            to: StillAnnotations.url(for: item.url))
         #expect(await Thumbnail.load(item.url) == nil)
         let board = NSPasteboard(name: NSPasteboard.Name("LucidKitTests-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }

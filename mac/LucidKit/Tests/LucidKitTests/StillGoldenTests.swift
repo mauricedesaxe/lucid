@@ -37,7 +37,10 @@ struct PerceptualComparison {
             let i = index * 4
             let labA = Self.lab(a.bytes[i], a.bytes[i + 1], a.bytes[i + 2], a.bytes[i + 3])
             let labB = Self.lab(b.bytes[i], b.bytes[i + 1], b.bytes[i + 2], b.bytes[i + 3])
-            let deltaE = ((labA.0 - labB.0) * (labA.0 - labB.0) + (labA.1 - labB.1) * (labA.1 - labB.1) + (labA.2 - labB.2) * (labA.2 - labB.2)).squareRoot()
+            let deltaE =
+                ((labA.0 - labB.0) * (labA.0 - labB.0) + (labA.1 - labB.1) * (labA.1 - labB.1) + (labA.2 - labB.2)
+                    * (labA.2 - labB.2))
+                .squareRoot()
             total += deltaE
             if deltaE > threshold || abs(Int(a.bytes[i + 3]) - Int(b.bytes[i + 3])) > 8 { differing += 1 }
         }
@@ -73,14 +76,30 @@ struct GoldenCase: CustomTestStringConvertible, Sendable {
     /// shadow on the window capture, whose transparent corners test the shadow and the transparent background.
     /// Cases about geometry use solid backgrounds, which keep the goldens small.
     static let all: [GoldenCase] =
-        StillBackground.presets.map { GoldenCase(name: "background-\($0.key)", fixture: "region-still-grey", style: StillStyle(background: $0)) }
-        + AspectPreset.allCases.map { GoldenCase(name: "aspect-\($0.rawValue.replacingOccurrences(of: ":", with: "x"))", fixture: "region-export-csv", style: StillStyle(background: .white, aspect: $0)) }
+        StillBackground.presets.map {
+            GoldenCase(name: "background-\($0.key)", fixture: "region-still-grey", style: StillStyle(background: $0))
+        }
+        + AspectPreset.allCases.map {
+            GoldenCase(
+                name: "aspect-\($0.rawValue.replacingOccurrences(of: ":", with: "x"))", fixture: "region-export-csv",
+                style: StillStyle(background: .white, aspect: $0))
+        }
         + [
-            GoldenCase(name: "window-default-card", fixture: "window-export-csv", style: StillStyle(background: .white), threshold: PerceptualComparison.shadowThreshold),
-            GoldenCase(name: "window-square-corners-no-shadow", fixture: "window-export-csv", style: StillStyle(background: .charcoal, cornerRadius: 0, shadow: 0)),
-            GoldenCase(name: "window-round-strong-shadow", fixture: "window-export-csv", style: StillStyle(background: .white, cornerRadius: 40, shadow: 1), threshold: PerceptualComparison.shadowThreshold),
-            GoldenCase(name: "window-transparent", fixture: "window-export-csv", style: StillStyle(background: .transparent)),
-            GoldenCase(name: "region-unbalanced", fixture: "region-export-csv", style: StillStyle(background: .white, balance: false)),
+            GoldenCase(
+                name: "window-default-card", fixture: "window-export-csv", style: StillStyle(background: .white),
+                threshold: PerceptualComparison.shadowThreshold),
+            GoldenCase(
+                name: "window-square-corners-no-shadow", fixture: "window-export-csv",
+                style: StillStyle(background: .charcoal, cornerRadius: 0, shadow: 0)),
+            GoldenCase(
+                name: "window-round-strong-shadow", fixture: "window-export-csv",
+                style: StillStyle(background: .white, cornerRadius: 40, shadow: 1),
+                threshold: PerceptualComparison.shadowThreshold),
+            GoldenCase(
+                name: "window-transparent", fixture: "window-export-csv", style: StillStyle(background: .transparent)),
+            GoldenCase(
+                name: "region-unbalanced", fixture: "region-export-csv",
+                style: StillStyle(background: .white, balance: false)),
         ]
 }
 
@@ -92,23 +111,34 @@ struct GoldenCase: CustomTestStringConvertible, Sendable {
     @Test(arguments: GoldenCase.all)
     func rendersMatchTheirGolden(_ golden: GoldenCase) throws {
         let fixture = try Fixture.load(golden.fixture)
-        let still = try #require(StillRenderer.render(fixture.image, scale: fixture.scale, style: golden.style, wallpaper: syntheticWallpaper()))
+        let still = try #require(
+            StillRenderer.render(
+                fixture.image, scale: fixture.scale, style: golden.style, wallpaper: syntheticWallpaper()))
         if Self.recording {
             try FileManager.default.createDirectory(at: Self.sourceGoldens, withIntermediateDirectories: true)
-            try #require(StillRenderer.pngData(still)).write(to: Self.sourceGoldens.appending(path: golden.name + ".png"))
+            try #require(StillRenderer.pngData(still)).write(
+                to: Self.sourceGoldens.appending(path: golden.name + ".png"))
             Issue.record("Recorded \(golden.name).png; unset LUCID_RECORD_GOLDENS and run again.")
             return
         }
-        let url = try #require(Bundle.module.url(forResource: golden.name, withExtension: "png", subdirectory: "Goldens"), "no golden \(golden.name).png")
-        let expected = try #require(CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
-        let comparison = PerceptualComparison(try #require(PixelBuffer(still.image)), try #require(PixelBuffer(expected)), threshold: golden.threshold)
-        #expect(comparison.matches, "\(golden.name): \(comparison.differing) pixels differ (allowed \(comparison.allowed)), mean ΔE \(comparison.meanDeltaE), same size \(comparison.sameSize)")
+        let url = try #require(
+            Bundle.module.url(forResource: golden.name, withExtension: "png", subdirectory: "Goldens"),
+            "no golden \(golden.name).png")
+        let expected = try #require(
+            CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        let comparison = PerceptualComparison(
+            try #require(PixelBuffer(still.image)), try #require(PixelBuffer(expected)), threshold: golden.threshold)
+        #expect(
+            comparison.matches,
+            "\(golden.name): \(comparison.differing) pixels differ (allowed \(comparison.allowed)), mean ΔE \(comparison.meanDeltaE), same size \(comparison.sameSize)"
+        )
     }
 
     @Test func theComparisonCatchesASmallChangeAndIgnoresNoise() throws {
         let fixture = try Fixture.load("window-export-csv")
         let base = try #require(StillRenderer.render(fixture.image, scale: fixture.scale, style: .standard))
-        let rounder = try #require(StillRenderer.render(fixture.image, scale: fixture.scale, style: StillStyle(cornerRadius: 14)))
+        let rounder = try #require(
+            StillRenderer.render(fixture.image, scale: fixture.scale, style: StillStyle(cornerRadius: 14)))
         let baseline = try #require(PixelBuffer(base.image))
         #expect(!PerceptualComparison(baseline, try #require(PixelBuffer(rounder.image))).matches)
         // One step of 8-bit rounding on every channel is not a visible change.
@@ -124,13 +154,16 @@ struct GoldenCase: CustomTestStringConvertible, Sendable {
 
     @Test func transparentKeepsAlphaAndSocialSizesAreExact() throws {
         let fixture = try Fixture.load("window-export-csv")
-        let clear = try #require(StillRenderer.render(fixture.image, scale: fixture.scale, style: StillStyle(background: .transparent, shadow: 0)))
+        let clear = try #require(
+            StillRenderer.render(
+                fixture.image, scale: fixture.scale, style: StillStyle(background: .transparent, shadow: 0)))
         let pixels = try #require(PixelBuffer(clear.image))
         #expect(pixels.pixel(x: 0, y: 0).a == 0)
         #expect(clear.scale == 2)
         for aspect in AspectPreset.allCases {
             guard let fixed = aspect.fixedSize else { continue }
-            let still = try #require(StillRenderer.render(fixture.image, scale: fixture.scale, style: StillStyle(aspect: aspect)))
+            let still = try #require(
+                StillRenderer.render(fixture.image, scale: fixture.scale, style: StillStyle(aspect: aspect)))
             #expect(PixelSize(width: still.image.width, height: still.image.height) == fixed)
             #expect(still.scale == 1)
         }

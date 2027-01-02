@@ -34,10 +34,13 @@ public enum StillMarkRenderer {
         }
         let size = PixelSize(width: pixels.width, height: pixels.height)
         let image = pixels.bytes.withUnsafeMutableBytes { raw -> CGImage? in
-            guard let context = CGContext(
-                data: raw.baseAddress, width: size.width, height: size.height, bitsPerComponent: 8, bytesPerRow: size.width * 4,
-                space: StillRenderer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { return nil }
+            guard
+                let context = CGContext(
+                    data: raw.baseAddress, width: size.width, height: size.height, bitsPerComponent: 8,
+                    bytesPerRow: size.width * 4,
+                    space: StillRenderer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            else { return nil }
             // The buffer's first row is the top of the image; flip so marks are drawn with y counted down.
             context.translateBy(x: 0, y: CGFloat(size.height))
             context.scaleBy(x: 1, y: -1)
@@ -164,9 +167,13 @@ public enum StillMarkRenderer {
             context.fill(rect)
         case .step:
             context.fillEllipse(in: rect)
-            drawText("\(mark.number ?? 1)", fontSize: rect.height * 0.55, color: RGBA(red: 1, green: 1, blue: 1).cgColor, centeredIn: rect, in: context)
+            drawText(
+                "\(mark.number ?? 1)", fontSize: rect.height * 0.55, color: RGBA(red: 1, green: 1, blue: 1).cgColor,
+                centeredIn: rect, in: context)
         case .text:
-            drawText(mark.text ?? "", fontSize: textFontSize(forBoxHeight: rect.height), color: color, at: rect.origin, in: context)
+            drawText(
+                mark.text ?? "", fontSize: textFontSize(forBoxHeight: rect.height), color: color, at: rect.origin,
+                in: context)
         case .mask:
             break
         }
@@ -196,7 +203,9 @@ public enum StillMarkRenderer {
     static func textFontSize(forBoxHeight height: CGFloat) -> CGFloat { height / 1.25 }
 
     static func line(_ text: String, fontSize: CGFloat, color: CGColor) -> CTLine {
-        let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, fontSize, nil) ?? CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
+        let font =
+            CTFontCreateUIFontForLanguage(.emphasizedSystem, fontSize, nil)
+            ?? CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
         let attributes: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
@@ -206,7 +215,8 @@ public enum StillMarkRenderer {
 
     /// The width in pixels of `text` set at `fontSize`, for sizing a text mark's box.
     public static func textWidth(_ text: String, fontSize: CGFloat) -> CGFloat {
-        CTLineGetTypographicBounds(line(text, fontSize: fontSize, color: RGBA(red: 0, green: 0, blue: 0).cgColor), nil, nil, nil)
+        CTLineGetTypographicBounds(
+            line(text, fontSize: fontSize, color: RGBA(red: 0, green: 0, blue: 0).cgColor), nil, nil, nil)
     }
 
     static func drawText(_ text: String, fontSize: CGFloat, color: CGColor, at origin: CGPoint, in context: CGContext) {
@@ -217,13 +227,16 @@ public enum StillMarkRenderer {
         context.saveGState()
         // Glyphs are drawn y-up; undo the context's flip for them.
         context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        context.setShadow(offset: .zero, blur: fontSize * 0.15, color: RGBA(red: 0, green: 0, blue: 0, alpha: 0.5).cgColor)
+        context.setShadow(
+            offset: .zero, blur: fontSize * 0.15, color: RGBA(red: 0, green: 0, blue: 0, alpha: 0.5).cgColor)
         context.textPosition = CGPoint(x: origin.x, y: origin.y + ascent + fontSize * 0.1)
         CTLineDraw(line, context)
         context.restoreGState()
     }
 
-    static func drawText(_ text: String, fontSize: CGFloat, color: CGColor, centeredIn rect: CGRect, in context: CGContext) {
+    static func drawText(
+        _ text: String, fontSize: CGFloat, color: CGColor, centeredIn rect: CGRect, in context: CGContext
+    ) {
         let line = line(text, fontSize: fontSize, color: color)
         // The text position is not part of the saved graphics state, so measure from a known origin.
         context.textMatrix = .identity

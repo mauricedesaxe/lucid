@@ -10,7 +10,8 @@ public struct RecordingLibrary: Sendable {
 
     /// `~/Library/Application Support/Lucid/Library`.
     public static var standard: RecordingLibrary {
-        RecordingLibrary(root: URL.applicationSupportDirectory.appending(path: "Lucid/Library", directoryHint: .isDirectory))
+        RecordingLibrary(
+            root: URL.applicationSupportDirectory.appending(path: "Lucid/Library", directoryHint: .isDirectory))
     }
 
     /// A new, empty folder for a recording started at a date, named after that date.
@@ -35,8 +36,9 @@ public struct RecordingLibrary: Sendable {
     /// Finished recordings, newest first. A folder without a readable recording.json is not
     /// finished and is left out.
     public func recordings() -> [LibraryRecording] {
-        let folders = (try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        let folders =
+            (try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
         return folders.compactMap { folder in
             guard let data = try? Data(contentsOf: folder.appending(path: RecordingManifest.fileName)),
                 let manifest = try? RecordingManifest.decoder().decode(RecordingManifest.self, from: data)
@@ -49,8 +51,9 @@ public struct RecordingLibrary: Sendable {
     /// Folders of recordings that were started but never saved, as when Lucid quit while
     /// recording: they hold in-progress.json and no recording.json.
     public func interruptedFolders() -> [URL] {
-        let folders = (try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        let folders =
+            (try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
         let manager = FileManager.default
         return folders.filter {
             manager.fileExists(atPath: $0.appending(path: RecordingSession.fileName).path)

@@ -49,7 +49,9 @@ public struct NormalizedRect: Codable, Hashable, Sendable {
 
     /// In pixels of an image of `size`, y down from the top.
     public func pixels(in size: PixelSize) -> CGRect {
-        CGRect(x: x * Double(size.width), y: y * Double(size.height), width: width * Double(size.width), height: height * Double(size.height))
+        CGRect(
+            x: x * Double(size.width), y: y * Double(size.height), width: width * Double(size.width),
+            height: height * Double(size.height))
     }
 
     public func contains(_ point: NormalizedPoint, margin: Double = 0) -> Bool {
@@ -104,7 +106,8 @@ public struct InkStroke: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let points = try decoder.singleValueContainer().decode([NormalizedPoint].self)
         guard let stroke = InkStroke(points) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "ink has at least two points"))
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "ink has at least two points"))
         }
         self = stroke
     }
@@ -132,7 +135,8 @@ public struct StepNumber: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         guard let number = StepNumber(try decoder.singleValueContainer().decode(Int.self)) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "a step number starts at 1"))
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "a step number starts at 1"))
         }
         self = number
     }
@@ -179,7 +183,10 @@ public struct StillMark: Codable, Hashable, Sendable, Identifiable {
     /// A private note about the mark; never drawn.
     public var note: String?
 
-    public init(id: UUID = UUID(), shape: MarkShape, color: RGBA, lineWidth: Double = StillMark.defaultLineWidth, note: String? = nil) {
+    public init(
+        id: UUID = UUID(), shape: MarkShape, color: RGBA, lineWidth: Double = StillMark.defaultLineWidth,
+        note: String? = nil
+    ) {
         self.id = id
         self.shape = shape
         self.color = color
@@ -208,7 +215,9 @@ public struct StillMark: Codable, Hashable, Sendable, Identifiable {
         switch shape {
         case .arrow(let tail, let head): NormalizedRect(corner: tail, head)
         case .ink(let stroke): NormalizedRect(bounding: stroke.points)
-        case .box(let rect), .circle(let rect), .highlight(let rect), .step(let rect, _), .text(let rect, _), .mask(let rect, _): rect
+        case .box(let rect), .circle(let rect), .highlight(let rect), .step(let rect, _), .text(let rect, _),
+            .mask(let rect, _):
+            rect
         }
     }
 
@@ -244,17 +253,18 @@ public struct StillMark: Codable, Hashable, Sendable, Identifiable {
         lineWidth = try container.decode(LineWidth.self, forKey: .lineWidth).value
         note = try container.decodeIfPresent(String.self, forKey: .note)
         let rect = { try container.decode(NormalizedRect.self, forKey: .box) }
-        shape = switch try container.decode(MarkKind.self, forKey: .kind) {
-        case .arrow:
-            try container.decode(ArrowPoints.self, forKey: .points).shape
-        case .ink: .ink(try container.decode(InkStroke.self, forKey: .points))
-        case .box: .box(try rect())
-        case .circle: .circle(try rect())
-        case .highlight: .highlight(try rect())
-        case .step: .step(try rect(), number: try container.decode(StepNumber.self, forKey: .number))
-        case .text: .text(try rect(), try container.decode(String.self, forKey: .text))
-        case .mask: .mask(try rect(), try container.decode(MaskStyle.self, forKey: .mask))
-        }
+        shape =
+            switch try container.decode(MarkKind.self, forKey: .kind) {
+            case .arrow:
+                try container.decode(ArrowPoints.self, forKey: .points).shape
+            case .ink: .ink(try container.decode(InkStroke.self, forKey: .points))
+            case .box: .box(try rect())
+            case .circle: .circle(try rect())
+            case .highlight: .highlight(try rect())
+            case .step: .step(try rect(), number: try container.decode(StepNumber.self, forKey: .number))
+            case .text: .text(try rect(), try container.decode(String.self, forKey: .text))
+            case .mask: .mask(try rect(), try container.decode(MaskStyle.self, forKey: .mask))
+            }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -282,19 +292,22 @@ public struct StillMark: Codable, Hashable, Sendable, Identifiable {
         let dy = min(max(dy, -bounds.y), 1 - bounds.maxY)
         let point = { (p: NormalizedPoint) in NormalizedPoint(x: p.x + dx, y: p.y + dy).clamped }
         let rect = { (r: NormalizedRect) in
-            NormalizedRect(x: min(max(r.x + dx, 0), 1 - r.width), y: min(max(r.y + dy, 0), 1 - r.height), width: r.width, height: r.height)
+            NormalizedRect(
+                x: min(max(r.x + dx, 0), 1 - r.width), y: min(max(r.y + dy, 0), 1 - r.height), width: r.width,
+                height: r.height)
         }
         var copy = self
-        copy.shape = switch shape {
-        case .arrow(let tail, let head): .arrow(tail: point(tail), head: point(head))
-        case .ink(let stroke): .ink(stroke.map(point))
-        case .box(let r): .box(rect(r))
-        case .circle(let r): .circle(rect(r))
-        case .highlight(let r): .highlight(rect(r))
-        case .step(let r, let number): .step(rect(r), number: number)
-        case .text(let r, let words): .text(rect(r), words)
-        case .mask(let r, let style): .mask(rect(r), style)
-        }
+        copy.shape =
+            switch shape {
+            case .arrow(let tail, let head): .arrow(tail: point(tail), head: point(head))
+            case .ink(let stroke): .ink(stroke.map(point))
+            case .box(let r): .box(rect(r))
+            case .circle(let r): .circle(rect(r))
+            case .highlight(let r): .highlight(rect(r))
+            case .step(let r, let number): .step(rect(r), number: number)
+            case .text(let r, let words): .text(rect(r), words)
+            case .mask(let r, let style): .mask(rect(r), style)
+            }
         return copy
     }
 }
@@ -307,7 +320,9 @@ extension ArrowPoints {
 extension NormalizedPoint {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(x: try container.decode(UnitValue.self, forKey: .x).value, y: try container.decode(UnitValue.self, forKey: .y).value)
+        self.init(
+            x: try container.decode(UnitValue.self, forKey: .x).value,
+            y: try container.decode(UnitValue.self, forKey: .y).value)
     }
 
     enum CodingKeys: String, CodingKey { case x, y }
@@ -333,7 +348,8 @@ struct UnitValue: Decodable {
 
     init(_ value: Double, slack: Double = 0, at decoder: Decoder) throws {
         guard (0.0...(1 + slack)).contains(value) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "\(value) is not between 0 and 1"))
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "\(value) is not between 0 and 1"))
         }
         self.value = value
     }
@@ -352,7 +368,8 @@ struct UnitColor: Decodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let channel = { (key: CodingKeys) in try container.decode(UnitValue.self, forKey: key).value }
-        rgba = RGBA(red: try channel(.red), green: try channel(.green), blue: try channel(.blue), alpha: try channel(.alpha))
+        rgba = RGBA(
+            red: try channel(.red), green: try channel(.green), blue: try channel(.blue), alpha: try channel(.alpha))
     }
 }
 
@@ -363,7 +380,8 @@ struct LineWidth: Decodable {
     init(from decoder: Decoder) throws {
         let value = try UnitValue(from: decoder).value
         guard value > 0 else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "a line width is above 0"))
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "a line width is above 0"))
         }
         self.value = value
     }
@@ -410,16 +428,21 @@ public struct StillAnnotations: Codable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let schema = try container.decode(String.self, forKey: .schema)
         guard schema == Self.schema else {
-            throw DecodingError.dataCorruptedError(forKey: .schema, in: container, debugDescription: "Not a Lucid annotations file: schema is \(schema)")
+            throw DecodingError.dataCorruptedError(
+                forKey: .schema, in: container, debugDescription: "Not a Lucid annotations file: schema is \(schema)")
         }
         version = try container.decode(Int.self, forKey: .version)
         guard version == Self.currentVersion else {
-            throw DecodingError.dataCorruptedError(forKey: .version, in: container, debugDescription: "Annotations version \(version) is not supported; this Lucid reads version \(Self.currentVersion)")
+            throw DecodingError.dataCorruptedError(
+                forKey: .version, in: container,
+                debugDescription:
+                    "Annotations version \(version) is not supported; this Lucid reads version \(Self.currentVersion)")
         }
         image = try container.decode(AnnotatedImage.self, forKey: .image)
         marks = try container.decode([StillMark].self, forKey: .marks)
         guard Set(marks.map(\.id)).count == marks.count else {
-            throw DecodingError.dataCorruptedError(forKey: .marks, in: container, debugDescription: "Two marks share an id")
+            throw DecodingError.dataCorruptedError(
+                forKey: .marks, in: container, debugDescription: "Two marks share an id")
         }
     }
 

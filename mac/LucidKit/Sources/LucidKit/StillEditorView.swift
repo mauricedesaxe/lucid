@@ -31,7 +31,8 @@ public struct StillEditorView: View {
         }
         .frame(minWidth: 820, minHeight: 560)
         .onDeleteCommand { model.deleteSelected() }
-        .alert("Lucid", isPresented: Binding(get: { model.failure != nil }, set: { if !$0 { model.dismissFailure() } })) {
+        .alert("Lucid", isPresented: Binding(get: { model.failure != nil }, set: { if !$0 { model.dismissFailure() } }))
+        {
             Button("OK") { model.dismissFailure() }
         } message: {
             Text(model.failure ?? "")
@@ -52,7 +53,9 @@ public struct StillEditorView: View {
                             if model.style.background == .transparent { Checkerboard() }
                         }
                         .accessibilityElement()
-                        .accessibilityLabel("Styled preview, \(still.layout.canvas.description) pixels, \(model.marks.count) marks")
+                        .accessibilityLabel(
+                            "Styled preview, \(still.layout.canvas.description) pixels, \(model.marks.count) marks"
+                        )
                         .accessibilityIdentifier("editor-preview")
                     MarksOverlay(model: model, viewScale: fit)
                 }
@@ -63,8 +66,11 @@ public struct StillEditorView: View {
             } else if model.canRender {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView("Cannot Open Screenshot", systemImage: "photo.badge.exclamationmark", description: Text(model.item.url.lastPathComponent))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView(
+                    "Cannot Open Screenshot", systemImage: "photo.badge.exclamationmark",
+                    description: Text(model.item.url.lastPathComponent)
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -156,8 +162,13 @@ public struct StillEditorView: View {
                         Image(systemName: tool.systemImage)
                             .font(.system(size: 16))
                             .frame(width: 44, height: 36)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(model.tool == tool ? Color.accentColor.opacity(0.25) : Color.primary.opacity(0.06)))
-                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(model.tool == tool ? Color.accentColor : .clear, lineWidth: 2))
+                            .background(
+                                RoundedRectangle(cornerRadius: 8).fill(
+                                    model.tool == tool ? Color.accentColor.opacity(0.25) : Color.primary.opacity(0.06))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8).strokeBorder(
+                                    model.tool == tool ? Color.accentColor : .clear, lineWidth: 2))
                     }
                     .buttonStyle(.plain)
                     .focusEffectDisabled()
@@ -178,7 +189,8 @@ public struct StillEditorView: View {
                             .frame(width: 22, height: 22)
                             .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
                             .padding(3)
-                            .overlay(Circle().strokeBorder(model.color == color ? Color.accentColor : .clear, lineWidth: 2))
+                            .overlay(
+                                Circle().strokeBorder(model.color == color ? Color.accentColor : .clear, lineWidth: 2))
                     }
                     .buttonStyle(.plain)
                     .focusEffectDisabled()
@@ -208,14 +220,26 @@ public struct StillEditorView: View {
     private func selectionSection(_ mark: StillMark) -> some View {
         Section("Selected \(MarkTool.title(for: mark))") {
             if mark.kind == .text {
-                TextField("Text", text: Binding(get: { mark.text ?? "" }, set: { text in model.editSelected { if case .text(let box, _) = $0.shape { $0.shape = .text(box, text) } } }))
-                    .focused($field, equals: .text)
-                    .accessibilityIdentifier("mark-text")
+                TextField(
+                    "Text",
+                    text: Binding(
+                        get: { mark.text ?? "" },
+                        set: { text in
+                            model.editSelected { if case .text(let box, _) = $0.shape { $0.shape = .text(box, text) } }
+                        })
+                )
+                .focused($field, equals: .text)
+                .accessibilityIdentifier("mark-text")
             }
-            TextField("Note (not drawn)", text: Binding(get: { mark.note ?? "" }, set: { note in model.editSelected { $0.note = note.isEmpty ? nil : note } }), axis: .vertical)
-                .lineLimit(1...3)
-                .focused($field, equals: .note)
-                .accessibilityIdentifier("mark-note")
+            TextField(
+                "Note (not drawn)",
+                text: Binding(
+                    get: { mark.note ?? "" },
+                    set: { note in model.editSelected { $0.note = note.isEmpty ? nil : note } }), axis: .vertical
+            )
+            .lineLimit(1...3)
+            .focused($field, equals: .note)
+            .accessibilityIdentifier("mark-note")
             Button("Delete Mark", role: .destructive) { model.deleteSelected() }
                 .accessibilityIdentifier("mark-delete")
         }
@@ -233,7 +257,10 @@ struct BackgroundSwatch: View {
             ZStack {
                 switch background {
                 case .gradient(let preset):
-                    LinearGradient(colors: [Color(cgColor: preset.colors.start.cgColor), Color(cgColor: preset.colors.end.cgColor)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    LinearGradient(
+                        colors: [
+                            Color(cgColor: preset.colors.start.cgColor), Color(cgColor: preset.colors.end.cgColor),
+                        ], startPoint: .topLeading, endPoint: .bottomTrailing)
                 case .solid(let color):
                     Color(cgColor: color.cgColor)
                 case .wallpaper:
@@ -244,7 +271,9 @@ struct BackgroundSwatch: View {
             }
             .frame(width: 44, height: 44)
             .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: selected ? 3 : 1))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8).strokeBorder(
+                    selected ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: selected ? 3 : 1))
         }
         .buttonStyle(.plain)
         // The selection outline marks the chosen background; a focus ring on the last one clicked would look like a second choice.
@@ -264,7 +293,10 @@ struct Checkerboard: View {
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(white: 0.92))
             for row in 0..<Int((size.height / square).rounded(.up)) {
                 for column in 0..<Int((size.width / square).rounded(.up)) where (row + column).isMultiple(of: 2) {
-                    context.fill(Path(CGRect(x: CGFloat(column) * square, y: CGFloat(row) * square, width: square, height: square)), with: .color(white: 0.78))
+                    context.fill(
+                        Path(
+                            CGRect(x: CGFloat(column) * square, y: CGFloat(row) * square, width: square, height: square)
+                        ), with: .color(white: 0.78))
                 }
             }
         }
