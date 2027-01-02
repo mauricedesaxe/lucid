@@ -89,6 +89,22 @@ extension MarkTool {
     }
 }
 
+extension StillMark {
+    /// Whether a mark just dragged out on a picture `size` pixels big is big enough to keep, so a stray click or a
+    /// flat drag leaves no mark: an arrow at least 6 pixels long, a freehand stroke of two points or more, and every
+    /// other shape at least 4 pixels each way.
+    func isBigEnough(on size: PixelSize) -> Bool {
+        let rect = box.pixels(in: size)
+        // Fractions of the picture lose a little to rounding, so a drag of exactly 4 pixels can measure 3.999….
+        let slack = 1e-6
+        switch kind {
+        case .arrow: return (rect.width * rect.width + rect.height * rect.height).squareRoot() >= 6 - slack
+        case .ink: return points.count >= 2
+        default: return rect.width >= 4 - slack && rect.height >= 4 - slack
+        }
+    }
+}
+
 /// Draws the mark being drawn or moved, and the selection, over the preview until the render catches up.
 struct MarksOverlay: View {
     let model: StillEditorModel
@@ -99,8 +115,12 @@ struct MarksOverlay: View {
             if let draft = model.draft, model.tool != .select {
                 drawDraft(draft, in: &context)
             }
-            if let selected = model.draft ?? model.selectedMark, model.tool == .select, let rect = viewRect(selected.box) {
-                context.stroke(Path(rect.insetBy(dx: -4, dy: -4)), with: .color(.accentColor), style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+            if let selected = model.draft ?? model.selectedMark, model.tool == .select,
+                let rect = viewRect(selected.box)
+            {
+                context.stroke(
+                    Path(rect.insetBy(dx: -4, dy: -4)), with: .color(.accentColor),
+                    style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
             }
         }
         .allowsHitTesting(false)
@@ -111,7 +131,9 @@ struct MarksOverlay: View {
     }
 
     func viewRect(_ box: NormalizedRect) -> CGRect? {
-        guard let a = viewPoint(NormalizedPoint(x: box.x, y: box.y)), let b = viewPoint(NormalizedPoint(x: box.maxX, y: box.maxY)) else { return nil }
+        guard let a = viewPoint(NormalizedPoint(x: box.x, y: box.y)),
+            let b = viewPoint(NormalizedPoint(x: box.maxX, y: box.maxY))
+        else { return nil }
         return CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
     }
 

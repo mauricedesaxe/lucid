@@ -73,7 +73,8 @@ final class InkOverlay {
         source: @escaping () -> CGRect?, finish: @escaping (StillMark, SourceRect) -> Void
     ) {
         hide()
-        let window = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let window = NSPanel(
+            contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         window.level = Self.level
         window.isOpaque = false
         window.backgroundColor = .clear
@@ -164,7 +165,7 @@ final class InkOverlayView: NSView {
             drag = nil
             needsDisplay = true
         }
-        guard let current = drag, let mark = mark(through: current.points) else { return }
+        guard let current = drag, let mark = mark(through: current.points, on: current.source) else { return }
         finish(mark, current.source)
     }
 
@@ -178,16 +179,17 @@ final class InkOverlayView: NSView {
             guard let source = timed.source else { continue }
             draw(timed.mark, over: source, in: context)
         }
-        if let drag, let mark = mark(through: drag.points) {
+        if let drag, let mark = mark(through: drag.points, on: drag.source) {
             draw(mark, over: drag.source, in: context)
         }
     }
 
-    /// The mark a drag through `points`, in fractions of the recorded picture, makes; nil for a click.
-    private func mark(through points: [NormalizedPoint]) -> StillMark? {
+    /// The mark a drag through `points`, in fractions of the recorded picture at `source`, makes; nil for a click
+    /// or a drag too small to show, such as a highlight dragged in a straight line.
+    func mark(through points: [NormalizedPoint], on source: SourceRect) -> StillMark? {
         guard let first = points.first, let last = points.last,
             let mark = tool().mark(from: first, to: last, ink: points, color: color()),
-            max(mark.box.width, mark.box.height) > 0.002
+            max(mark.box.width, mark.box.height) > 0.002, mark.isBigEnough(on: Self.size(of: source))
         else { return nil }
         return mark
     }
@@ -198,8 +200,12 @@ final class InkOverlayView: NSView {
         defer { context.restoreGState() }
         context.translateBy(x: source.x - screenFrame.minX, y: mainHeight - source.y - screenFrame.minY)
         context.scaleBy(x: 1, y: -1)
-        let size = PixelSize(width: max(1, Int(source.width.rounded())), height: max(1, Int(source.height.rounded())))
-        StillMarkRenderer.draw(mark, in: context, size: size)
+        StillMarkRenderer.draw(mark, in: context, size: Self.size(of: source))
+    }
+
+    /// The recorded picture's size in whole points, the size marks are drawn at over it.
+    static func size(of source: SourceRect) -> PixelSize {
+        PixelSize(width: max(1, Int(source.width.rounded())), height: max(1, Int(source.height.rounded())))
     }
 }
 
