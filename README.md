@@ -48,10 +48,13 @@ The Worker needs Node.js 22 or later:
 ```sh
 cd worker
 npm ci
-npm run dev        # serves the Worker locally; the demo player is at /s/demo
+npx wrangler d1 migrations apply DB --local
+npm run dev        # serves the Worker locally, with local D1 and R2
 npm run typecheck
 npm test
 ```
+
+Share links and the owner API are described in [docs/share-links.md](docs/share-links.md).
 
 ## Contributing and security
 
