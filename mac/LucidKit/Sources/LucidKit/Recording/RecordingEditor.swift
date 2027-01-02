@@ -22,6 +22,18 @@ public final class RecordingEditorModel {
     public private(set) var projectError: String?
     /// Where the current edit puts each recording moment in the output.
     public private(set) var map: StudioTimeMap
+    /// The pointer and typing track; nil for a camera-only recording or when cursor.json cannot be read.
+    public let cursorTrack: CursorTrack?
+    /// The pointer paths of `cursorTrack`, worked out once, so an edit does not read the whole track again.
+    @ObservationIgnored private let cursorPaths: CursorPaths?
+    /// How the current edit frames the picture and draws the pointer.
+    public private(set) var frames: StudioFrames
+    /// The zoom picked on the timeline, shown in the sidebar to change.
+    public var selectedZoom: UUID?
+    /// What a drag over the paused picture does.
+    public var pictureDrag = PictureDrag.hide
+
+    public enum PictureDrag: Hashable, Sendable { case hide, crop }
     /// Seconds into the output the player shows.
     public private(set) var outputTime: Double = 0
     public private(set) var isPlaying = false
@@ -30,7 +42,7 @@ public final class RecordingEditorModel {
     public var maskStyle = MaskStyle.solid
     public private(set) var exportProgress: Double?
     public private(set) var exported: URL?
-    public private(set) var message: String?
+    public internal(set) var message: String?
     /// Set while the last change to the marks could not be saved.
     public private(set) var unsaved = false
     /// Set while the last edit could not be saved to project.json.
@@ -53,6 +65,10 @@ public final class RecordingEditorModel {
     public init(recording: LibraryRecording) {
         self.recording = recording
         map = StudioTimeMap(edit: .none, duration: recording.manifest.duration)
+        let cursorTrack = CursorTrack.read(in: recording.folder)
+        self.cursorTrack = cursorTrack
+        cursorPaths = cursorTrack.map { CursorPaths(track: $0, duration: recording.manifest.duration) }
+        frames = StudioFrames(edit: .none, track: nil, duration: recording.manifest.duration)
         let export = recording.folder.appending(path: RecordingExporter.exportFile)
         exported = FileManager.default.fileExists(atPath: export.path) ? export : nil
         load()
@@ -100,6 +116,7 @@ public final class RecordingEditorModel {
                 "Lucid cannot read this recording's edits, so editing and export are off. project.json is left as it is. \(error.localizedDescription)"
         }
         map = StudioTimeMap(edit: edit, duration: duration)
+        frames = StudioFrames(edit: edit, paths: cursorPaths)
         rebuildPlayer(keeping: 0)
     }
 
@@ -153,8 +170,11 @@ public final class RecordingEditorModel {
         let output = nextOutput(atOrAfter: source)
         let marks = annotations.map(map.mapped)
         let url = recording.video
+        let frames = frames.isPlain ? nil : frames
         itemTask = Task {
-            guard let parts = try? await Self.playback(of: url, map: map, marks: marks), !Task.isCancelled else {
+            guard let parts = try? await Self.playback(of: url, map: map, marks: marks, frames: frames),
+                !Task.isCancelled
+            else {
                 return
             }
             let item = AVPlayerItem(asset: parts.composition)
@@ -171,21 +191,29 @@ public final class RecordingEditorModel {
         let video: AVVideoComposition
     }
 
-    /// The edit of the recording at `url`, with the marks shown at each output time burned into the picture, as the
-    /// export does.
-    nonisolated static func playback(of url: URL, map: StudioTimeMap, marks: RecordingAnnotations?) async throws
-        -> Playback
-    {
+    /// The edit of the recording at `url`, with the marks shown at each output time burned into the picture, framed
+    /// and with the pointer drawn as `frames` says, as the export does.
+    nonisolated static func playback(
+        of url: URL, map: StudioTimeMap, marks: RecordingAnnotations?, frames: StudioFrames?
+    ) async throws -> Playback {
         let composition = try await StudioComposition.make(from: AVURLAsset(url: url), map: map)
         let context = CIContext()
         let video = try await AVMutableVideoComposition.videoComposition(with: composition) { request in
             let time = request.compositionTime.seconds
             let shown = marks?.marks(from: time, to: time) ?? []
             let source = request.sourceImage
-            guard !shown.isEmpty, let image = context.createCGImage(source, from: source.extent),
-                let burned = StillMarkRenderer.burn(shown, into: image)
+            guard !shown.isEmpty || frames != nil, let image = context.createCGImage(source, from: source.extent)
             else { return request.finish(with: source, context: nil) }
-            request.finish(with: CIImage(cgImage: burned.image), context: nil)
+            let drawn =
+                if let frames {
+                    StudioFrameRenderer.render(
+                        image, at: map.source(at: time), marks: shown, frames: frames,
+                        size: PixelSize(width: image.width, height: image.height))
+                } else {
+                    StillMarkRenderer.burn(shown, into: image)
+                }
+            guard let drawn else { return request.finish(with: source, context: nil) }
+            request.finish(with: CIImage(cgImage: drawn.image), context: nil)
         }
         video.frameDuration = CMTime(value: 1, timescale: 30)
         return Playback(composition: composition, video: video)
@@ -255,13 +283,15 @@ public final class RecordingEditorModel {
         changeProject { $0.redo() }
     }
 
-    /// Makes `edit` a new revision; false, with a message, when the edit would leave almost nothing.
+    /// Makes `edit` a new revision; false, with `tooShort` or a message that the edit would leave almost nothing,
+    /// when there is no edit to make.
     @discardableResult
-    private func apply(_ edit: StudioEdit?, change: String) -> Bool {
+    func apply(_ edit: StudioEdit?, change: String, tooShort: String? = nil) -> Bool {
         guard canEditTimeline else { return false }
         guard let edit else {
             message =
-                "That would leave less than \(Self.stamp(StudioEdit.shortestOutput)) of the recording, so Lucid kept the edit as it was."
+                tooShort
+                ?? "That would leave less than \(Self.stamp(StudioEdit.shortestOutput)) of the recording, so Lucid kept the edit as it was."
             return false
         }
         changeProject { $0.commit(edit, change: change) }
@@ -291,10 +321,16 @@ public final class RecordingEditorModel {
             exported = nil
         }
         map = StudioTimeMap(edit: project.edit, duration: duration)
+        frames = StudioFrames(edit: project.edit, paths: cursorPaths)
         rebuildPlayer(keeping: source)
     }
 
     // MARK: Marks
+
+    /// Adds a mask over `rect` of the output shown now, hiding that part of the picture for the whole recording.
+    public func addMask(output rect: NormalizedRect) {
+        addMask(frames.framing.source(ofOutput: rect, at: sourceTime))
+    }
 
     /// Adds a mask over `rect`, in fractions of the picture, hiding it for the whole recording.
     public func addMask(_ rect: NormalizedRect) {
