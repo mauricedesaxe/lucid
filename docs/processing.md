@@ -1,4 +1,8 @@
-# Processing (Route A)
+# Processing
+
+Use Route A by default, or [Route B on an authorized Mac](#route-b-process-on-a-subscription) for an individual upload.
+
+## Route A: model endpoint
 
 Route A turns each completed revision into a time-coded transcript, descriptions of its keyframes, a summary and highlights, using the owner's own model endpoint ([spec](spec.md), section 4.2). A Cloudflare Workflow runs each revision's job, so it survives restarts and retries each call on its own. The owner API routes below need the owner token, like those in [share links and uploads](share-links.md).
 
@@ -37,17 +41,21 @@ Spend is counted in millionths of a dollar for each UTC day, from the prices giv
 | State | Means | What to do |
 | --- | --- | --- |
 | `queued`, `running` | The Workflow is on it. | Wait. |
-| `done` | All three results are kept. | |
-| `offline` | The endpoint could not be reached or was overloaded after the retries (3, starting 30 s apart). | Start it again later. |
-| `failed` | The endpoint refused a call, or an answer did not validate. | Read the reason; fix the model or key. |
+| `pending_mcp` | Route B awaits an authorized host, including after a lease expires. | Connect a Mac or pick up manually. |
+| `leased_mcp` | One host holds the Route B job. | Wait for the result or lease expiry. |
+| `done` | All three results are kept. No speech in a valid transcript is not a tool failure. | |
+| `offline` | The endpoint could not be reached after retries, or the subscription tool was offline. | Restore access, then restart the job. |
+| `silent` | The subscription command returned no answer. | Check the tool, then restart the job. |
+| `unsupported` | The tool or the processing inputs are unsupported. | Check the Mac setup and uploaded files before restarting. |
+| `failed` | A command or call failed, or an answer did not validate. | Read the reason and fix the tool, model or key. |
 | `over_cap` | The next call would pass today's cap. | Raise the cap or wait for tomorrow, then start it again. |
 | `unconfigured` | No model was set up when the revision completed. | Set one up, then start it again. |
 | `superseded` | A newer revision of the capture completed. | Nothing, unless that newer revision is deleted: then start it again. |
 | `deleted` | The revision was deleted. | |
 
-`POST /api/captures/<id>/revisions/<number>/process` with `{}` starts an `offline`, `failed`, `over_cap` or `unconfigured` job again, as a new run that keeps the results already stored, and a `superseded` one once no newer completed revision of the capture remains. Other states answer 409.
+`POST /api/captures/<id>/revisions/<number>/process` with `{}` restarts `offline`, `failed`, `silent`, `unsupported`, `over_cap` or `unconfigured` jobs, and `superseded` ones once no newer completed revision remains. Route A starts a new Workflow that keeps any results already stored. Route B returns to `pending_mcp` with a new run ID and no Workflow. Other states answer 409.
 
-Each run has its own id. A result is stored only while its run is the job's current one and is running, and only the first for each revision and operation; a late answer from an older run, a superseded revision or a deleted one is dropped. `worker/test/processing.bounded.test.ts` checks this over every ordering of completions, runs, stops, retries, deletes and late answers up to its bound.
+Only the first result for each revision and operation is stored. Route A requires the current run in `running`; Route B requires the current authorized host and an unexpired lease in `leased_mcp`. Both reject late results after a retry, supersession or deletion. `worker/test/processing.bounded.test.ts` checks Route A run and result orderings. `worker/test/mcp.test.ts` checks Route B against D1 across both hosts' claim attempts, submission and each of expiry, revocation, supersession and deletion.
 
 ## Deleting a revision
 
@@ -60,3 +68,25 @@ Each run has its own id. A result is stored only while its run is the job's curr
 ## Environments
 
 Each Worker has its own Workflow: `lucid-processing` for production and `lucid-preview-processing` for previews. `wrangler deploy` registers a Workflow and its instances run the deployed version of the Worker. A preview made by `wrangler versions upload` therefore runs processing with the code last deployed to `lucid-preview`, not with the pull request's own code. Each Worker needs its own `PROCESSING_SEAL_KEY` secret.
+
+## Route B: process on a subscription
+
+Route A remains the default. To use the subscription for one revision, include `"route": "b"` alongside the optional `keyframes` in the revision [completion request](share-links.md#uploading-a-revision). Upload the redacted audio and keyframe sheet as well as the rendition. Completing the revision queues `pending_mcp` instead of starting a Workflow. This does not change guest playback or configure an API key.
+
+1. On a trusted Mac, install and sign in to Codex (`codex`, `gpt-6.3-astra`) or Antigravity (`agy`, `gemini-4-carbon-medium`). Lucid looks in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. These are local commands using remote subscriptions, not local models. Use only a trusted account and CLI configuration. The provider may retain the supplied media or conversation.
+2. As owner, `POST /api/processing/hosts` with `{}` for **one Mac**. Keep the returned `id` for revocation. The owner can recover IDs and creation times with `GET /api/processing/hosts`; this never returns tokens or hashes. Give only the one-time `token` to that Mac using a secure channel. It authorizes pickup of any pending subscription job on this Worker, not owner operations, Route A jobs or guest links. Treat it as a secret: possession authorizes a host. Do not put either token in a prompt, shell argument or log.
+3. In Lucid Settings → Subscription Settings enter the Worker's HTTPS origin and the host token. Connect with automatic pickup to check the queue now and every 30 seconds while Lucid runs, even with Settings closed. For manual processing only, turn automatic pickup off before connecting. **Pick Up Next Job** checks once. Only one job runs at a time on this Mac. After authorization, Lucid saves the host token, Worker address and pickup mode together in the Mac's login Keychain. After launch Lucid reads the saved grant and checks it with that Worker before resuming the selected mode. Manual pickup stays manual. Lucid removes a revoked token. Because [each update has a new code identity](unsigned-builds-and-screen-recording.md), macOS asks for Keychain access once per update if you choose **Always Allow** for the trusted Lucid build. **Allow** grants access just once. If you decline, pickup stays off. Choose **Retry Connection** and allow this version of Lucid to access the Keychain. Saving a new host token also requires that permission. If the login Keychain is locked, unlock it before retrying.
+4. On first use per connection Lucid checks the tool with the same speech and picture samples as Route A, before sending it any capture. Codex receives the PNG directly and the public context on standard input. For audio, Lucid grants only its own `listen` tool for that invocation. It takes no arguments and returns the fixed M4A from that job as an MCP audio block. No JavaScript, file picker, user-configured servers, hooks, plugins or persistent trust changes are needed. Gemini uses `read_file`. If Codex is unavailable or cannot pass setup, Lucid tries Gemini, which must pass on its own. A malformed capture answer is a failure, not permission to send that recording to another provider. Lucid supplies a private temporary directory with only that job's inputs and removes it when the command ends. The Mac accepts up to 64 MiB per media input. Neither the host credential nor the lease goes into the command.
+5. **Disconnect** stops pickup on this Mac and removes its Keychain entry. If removal fails, pickup stays off. Choose **Retry Removal** and allow this version of Lucid to remove the token. If you enter a replacement token, macOS also asks for access to the same Keychain item. Replacing the token does not revoke the old grant. To invalidate a token everywhere, `POST /api/processing/hosts/<id>/revoke` as owner with `{}`. This immediately frees its outstanding leases and stops further reads or submissions. It cannot recall inputs already received by a host or provider.
+
+### Manual MCP client
+
+Use stateless Streamable HTTP at `POST /mcp` with the host token as a Bearer credential. Initialize, send `notifications/initialized`, then use `tools/list` for the exact JSON schemas and `tools/call` for the following operations. No Sampling or server-initiated calls are required. The host, not the model, manages the tokens. A tool error returns `isError: true`; successful data is in `structuredContent` and JSON text.
+
+- `setup_samples` returns base64 M4A and PNG. `check_model` takes `model`, `speech` and `image` from the actual tool's answer. This capability test is not device attestation. Grant access only to trusted hosts.
+- `list_pending` lists the first 50 available job IDs. `claim_job` takes `jobId` and a checked `model`. The winner receives `jobToken` and `expiresAt` (Unix seconds). Keep the token with its `jobId` for all remaining calls. A claim expires in 30 minutes; the next claim replaces it. The Mac requires time for the full six-minute command and a submission margin before starting a media run. Disconnecting without a result leaves that job available again at expiry.
+- `read_input` takes `input: "context"` for the sheet layout and public mark lines, or `"audio"` or `"keyframes"` with a byte `offset` (default 0). Append each base64-decoded `data` chunk until reaching `size`, the total bytes; zero means absent. There is no rendition, original, object key or private note tool.
+- `submit_results` takes the checked `model`, `transcript`, `images` and `summary` together. The same validators as Route A check the answers, including ordered times and tile numbers. Lucid assigns frame times from the uploaded sheet. An empty transcript with a valid visual summary can mean a silent recording; the job finishes `done`. Results have zero API spend. The owner sees `route: "b"` and the model on the processing response.
+- `stop_job` reports `offline` (reconnect), `unsupported` (check the tool and input formats), `silent` (the tool did not answer) or `failed` (the command or answer failed). A stopped job needs the owner's `POST .../process` to retry; it stays on Route B. If setup failed before a claim the job remains pending. A temporary queue connection failure retries automatically. A tool failure pauses automatic pickup. Fix the problem, have the owner restart a stopped job, then pick up manually or reconnect to resume automatic pickup. If submission could not be confirmed, check the owner's processing response first.
+
+The Worker stores hashes of both secrets. Every input and result needs the same live host, job and unexpired lease. Superseding or deleting a revision cuts off outstanding work. The three results are stored in one transaction, never as a partial transcript awaiting another service.

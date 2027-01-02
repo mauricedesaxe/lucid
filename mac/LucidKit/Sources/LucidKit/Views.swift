@@ -171,8 +171,13 @@ public struct SettingsView: View {
 
     let model: PermissionsModel
     let screenshots: ScreenshotController
+    let subscriptions: SubscriptionHost
+    @State private var showingSubscriptions = false
 
-    public init(model: PermissionsModel, screenshots: ScreenshotController) {
+    public init(
+        model: PermissionsModel, screenshots: ScreenshotController, subscriptions: SubscriptionHost
+    ) {
+        self.subscriptions = subscriptions
         self.model = model
         self.screenshots = screenshots
     }
@@ -194,6 +199,15 @@ public struct SettingsView: View {
                         Button("Show in Finder") { screenshots.library.revealFolder() }
                             .controlSize(.small)
                     }
+                }
+            }
+            Section("Processing") {
+                LabeledContent {
+                    Button("Subscription Settings…") { showingSubscriptions = true }
+                        .sheet(isPresented: $showingSubscriptions) { SubscriptionSettings(host: subscriptions) }
+                } label: {
+                    Text("Route B")
+                    Text(subscriptions.status).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Section("Permissions") {
