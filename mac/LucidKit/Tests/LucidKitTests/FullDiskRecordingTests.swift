@@ -46,7 +46,9 @@ extension RecordingFixtureTests {
             #expect(await RecordingRecovery.finishFastStart(in: folder) == .waitingForSpace)
             // Lucid opens again with the disk still full, then the disk is freed.
             let pass = Task { @MainActor in
-                await RecordingController(library: library).finishFastStart(retryingEvery: .milliseconds(100))
+                let controller = RecordingController(library: library)
+                controller.fastStartInterval = .milliseconds(100)
+                await controller.finishFastStart()
             }
             try await Task.sleep(for: .milliseconds(500))
             #expect(try Data(contentsOf: videoURL) == fragmented && !FileManager.default.fileExists(atPath: copy.path))
