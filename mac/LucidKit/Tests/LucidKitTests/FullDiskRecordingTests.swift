@@ -18,32 +18,13 @@ extension RecordingFixtureTests {
             let disk = try DiskImage(megabytes: 64)
             defer { disk.detach() }
             let library = RecordingLibrary(root: disk.mountPoint.appending(path: "Library"))
-            let folder = try library.newRecordingFolder(at: Date())
-            let options = RecordingWriter.Options(
-                size: CaptureSize(width: 640, height: 360), frameRate: 60, systemAudio: true, microphone: false)
-            let session = RecordingSession(
-                createdAt: Date(), target: .init(kind: .display, name: "Full disk"), options: options)
-            try session.start(in: folder, reserving: 1 << 20)
-            #expect(FileManager.default.fileExists(atPath: folder.appending(path: RecordingSession.reserveFile).path))
-            try disk.fill(leaving: 12_000_000)
-
-            let (result, recorded) = try await Self.recordUntilTheDiskFills(
-                into: folder.appending(path: RecordingPackager.videoFile), options: options)
-            let failure = try #require(result.failure)
-            print("writer failed after \(recorded) s: \(failure.localizedDescription)")
-
-            let reason = RecordingController.message(for: failure)
-            let manifest = try await RecordingPackager.save(
-                .init(
-                    folder: folder, createdAt: session.createdAt, target: session.target, options: options,
-                    result: result,
-                    cursor: CursorEvents().track(
-                        timeline: result.timeline, sources: result.sources, typingAvailable: false),
-                    stoppedEarly: reason))
+            let (input, recorded) = try await Self.recordOnAFullDisk(disk, library: library)
+            let folder = input.folder
+            let manifest = try await RecordingPackager.save(input)
 
             #expect(library.recordings().map(\.folder.lastPathComponent) == [folder.lastPathComponent])
             #expect(library.interruptedFolders().isEmpty)
-            #expect(manifest.stoppedEarly == reason)
+            #expect(manifest.stoppedEarly == input.stoppedEarly)
             #expect(manifest.audio != nil && manifest.missing.isEmpty, "\(manifest.missing)")
             let video = AVURLAsset(url: folder.appending(path: RecordingPackager.videoFile))
             let track = try #require(try await video.loadTracks(withMediaType: .video).first)
@@ -75,20 +56,93 @@ extension RecordingFixtureTests {
             try disk.emptyFiller()
             await pass.value
 
-            let converted = try #require(library.recordings().first).manifest
+            try await Self.expectMadeFastStart(folder, in: library, saved: saved, playing: kept)
+        }
+
+        /// A recording saved fragmented when it stops, because its disk has no room for the
+        /// fast-start copy, is queued there and then: Lucid leaves it alone while the disk stays full
+        /// and makes it fast start once space frees, without being opened again.
+        @MainActor @Test(.timeLimit(.minutes(1)))
+        func aRecordingSavedFragmentedOnStopIsMadeFastStartOnceTheDiskHasRoom() async throws {
+            let disk = try DiskImage(megabytes: 64)
+            defer { disk.detach() }
+            let library = RecordingLibrary(root: disk.mountPoint.appending(path: "Library"))
+            let controller = RecordingController(library: library)
+            controller.fastStartInterval = .milliseconds(100)
+            let (input, _) = try await Self.recordOnAFullDisk(disk, library: library)
+            let folder = input.folder
+
+            // What Stop does once the writer has finished. The bytes are read in the same main-actor
+            // turn, before the pass it queued makes its first try.
+            let manifest = try await controller.saveToLibrary(input)
+            let videoURL = folder.appending(path: RecordingPackager.videoFile)
+            let fragmented = try Data(contentsOf: videoURL)
+            let pass = try #require(controller.fastStartPass, "the stopped recording was not queued")
+            #expect(try !manifest.video.fastStart && MP4Boxes.isFragmented(videoURL))
+            #expect(controller.libraryVersion == 1)
+            let kept = try await RecordingRecoveryTests.videoDuration(videoURL)
+            try await Task.sleep(for: .milliseconds(500))
+            let copy = folder.appending(path: RecordingPackager.fastStartFile)
+            #expect(try Data(contentsOf: videoURL) == fragmented && !FileManager.default.fileExists(atPath: copy.path))
+            let saved = try #require(library.recordings().first).manifest
+            #expect(!saved.video.fastStart)
+            #expect(controller.libraryVersion == 1)
+            print("disk still full: recording.mp4 unchanged, \(fragmented.count) bytes, fragmented")
+            try disk.emptyFiller()
+            await pass.value
+
+            try await Self.expectMadeFastStart(folder, in: library, saved: saved, playing: kept)
+            #expect(controller.libraryVersion == 2)
+            #expect(controller.fastStartPass == nil)
+        }
+
+        // MARK: - Helpers
+
+        /// Records into a new folder of `library` on `disk`, filled but for 12 MB, until the writer
+        /// fails on the full disk, and returns what Stop then saves and how many seconds were recorded.
+        static func recordOnAFullDisk(_ disk: DiskImage, library: RecordingLibrary) async throws
+            -> (RecordingPackager.Input, Double)
+        {
+            let folder = try library.newRecordingFolder(at: Date())
+            let options = RecordingWriter.Options(
+                size: CaptureSize(width: 640, height: 360), frameRate: 60, systemAudio: true, microphone: false)
+            let session = RecordingSession(
+                createdAt: Date(), target: .init(kind: .display, name: "Full disk"), options: options)
+            try session.start(in: folder, reserving: 1 << 20)
+            #expect(FileManager.default.fileExists(atPath: folder.appending(path: RecordingSession.reserveFile).path))
+            try disk.fill(leaving: 12_000_000)
+
+            let (result, recorded) = try await Self.recordUntilTheDiskFills(
+                into: folder.appending(path: RecordingPackager.videoFile), options: options)
+            let failure = try #require(result.failure)
+            print("writer failed after \(recorded) s: \(failure.localizedDescription)")
+            let input = RecordingPackager.Input(
+                folder: folder, createdAt: session.createdAt, target: session.target, options: options, result: result,
+                cursor: CursorEvents().track(
+                    timeline: result.timeline, sources: result.sources, typingAvailable: false),
+                stoppedEarly: RecordingController.message(for: failure))
+            return (input, recorded)
+        }
+
+        /// Checks the recording in `folder` was made fast start once space freed: recording.json is
+        /// `saved` with fastStart true, recording.mp4 is fast start and whole, no copy is left, and
+        /// it still plays `kept` seconds.
+        static func expectMadeFastStart(
+            _ folder: URL, in library: RecordingLibrary, saved: RecordingManifest, playing kept: Double
+        ) async throws {
+            let videoURL = folder.appending(path: RecordingPackager.videoFile)
             var expected = saved
             expected.video.fastStart = true
-            #expect(converted == expected)
+            #expect(try #require(library.recordings().first).manifest == expected)
             #expect(try MP4Boxes.isFastStart(videoURL) && !MP4Boxes.isFragmented(videoURL))
-            #expect(!FileManager.default.fileExists(atPath: copy.path))
+            #expect(
+                !FileManager.default.fileExists(atPath: folder.appending(path: RecordingPackager.fastStartFile).path))
             let plays = try await RecordingRecoveryTests.videoDuration(videoURL)
             print(
                 "space freed: recording.mp4 fast start, \(try Data(contentsOf: videoURL).count) bytes, plays \(plays) s"
             )
             #expect(abs(plays - kept) < RecordingFixtureTests.frame)
         }
-
-        // MARK: - Helpers
 
         /// Records noise and system audio into `url` until the writer fails, and returns its result and
         /// how many seconds were recorded.

@@ -75,7 +75,9 @@ public final class RecordingController {
     @ObservationIgnored private var drawHotKey: GlobalHotKey?
     /// Saved recordings still fragmented because their disk had no room for the fast-start copy.
     private var fragmented: Set<URL> = []
-    private var fastStartPass: Task<Void, Never>?
+    private(set) var fastStartPass: Task<Void, Never>?
+    /// How often a recording saved fragmented on Stop is tried again; shortened by tests.
+    @ObservationIgnored var fastStartInterval = fastStartRetry
 
     /// One recording's captures and where it is saved. Exactly one of `screen` and a camera-only
     /// `camera` writes recording.mp4; a camera beside the screen writes camera.mp4.
@@ -143,7 +145,7 @@ public final class RecordingController {
     }
 
     /// The pass that works through `fragmented`, started unless it is already running.
-    private func retryFastStart(every interval: Duration = fastStartRetry) -> Task<Void, Never> {
+    private func retryFastStart(every interval: Duration) -> Task<Void, Never> {
         if let fastStartPass { return fastStartPass }
         let pass = Task { [weak self] in
             while let self {
@@ -382,15 +384,10 @@ public final class RecordingController {
                     RecordingPackager.CameraFile(
                         device: camera.deviceName, options: camera.writer.options, result: result.camera)
                 }
-            let manifest = try await RecordingPackager.save(
+            try await saveToLibrary(
                 .init(
                     folder: capture.folder, createdAt: capture.createdAt, target: capture.target,
                     options: main.options, result: result.main, cursor: cursor, camera: camera, stoppedEarly: reason))
-            libraryVersion += 1
-            if !manifest.isFastStart {
-                fragmented.insert(capture.folder)
-                _ = retryFastStart()
-            }
             if let reason {
                 phase = .failed("\(reason) What was recorded until then is in your library.")
             } else {
@@ -409,6 +406,19 @@ public final class RecordingController {
                 phase = .failed(message)
             }
         }
+    }
+
+    /// Saves a stopped recording's files to the library and, when its disk had no room for the
+    /// fast-start copy, queues it to be made fast start once there is.
+    @discardableResult
+    func saveToLibrary(_ input: RecordingPackager.Input) async throws -> RecordingManifest {
+        let manifest = try await RecordingPackager.save(input)
+        libraryVersion += 1
+        if !manifest.isFastStart {
+            fragmented.insert(input.folder)
+            _ = retryFastStart(every: fastStartInterval)
+        }
+        return manifest
     }
 
     private func cancel() async {
