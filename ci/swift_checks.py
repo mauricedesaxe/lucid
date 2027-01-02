@@ -1,6 +1,6 @@
 """Lint and format checks for the Swift code under mac/, run by the Mac CI job.
 
-    swift_checks.py tools            check that every tool is installed at its pinned version
+    swift_checks.py tools            check that lazar-lint and its Swift tools work, and swift-format is its pinned version
     swift_checks.py lint --base SHA  run lazar-lint on mac/; new findings block, inherited ones advise
     swift_checks.py format --base SHA  check the layout of every Swift file the change adds or edits
 
@@ -16,15 +16,13 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import typing
 from dataclasses import dataclass
 from pathlib import Path
 
 SWIFT_ROOT = "mac"
 FORMAT_CONFIG = "mac/.swift-format"
-LAZAR_LINT_VERSION = "lazar-lint 5a57554eb432a4ade6ec44f50bf560f6263a29a5"
-SWIFTLINT_VERSION = "0.65.1"
-SWIFT_SYNTAX_BANNER = "lazar-swift-syntax 0.1.0 (swift-syntax 600.0.1)"
 SWIFT_FORMAT_VERSION = "6.2.3"
 SHA = re.compile(r"[0-9a-f]{40}")
 # swift-format reports each layout problem as path:line:column: warning|error: [Rule] message.
@@ -84,11 +82,60 @@ def expect_version(name: str, argv: list[str], *, want: str) -> None:
 
 
 def check_tools(tools: Tools) -> None:
-    """lazar-lint checks the Swift tools only when a Swift file changed, so check them on every run."""
-    expect_version("lazar-lint", [tools.lint, "--version"], want=LAZAR_LINT_VERSION)
-    expect_version("SwiftLint", [tools.swiftlint, "version"], want=SWIFTLINT_VERSION)
-    expect_version("lazar-swift-syntax", [tools.swift_syntax, "--version"], want=SWIFT_SYNTAX_BANNER)
+    check_lint_tools(tools)
     expect_version("swift-format", [*tools.swift_format, "--version"], want=SWIFT_FORMAT_VERSION)
+
+
+def check_lint_tools(tools: Tools) -> None:
+    """Accept whichever lazar-lint build is installed, as long as it does the lint step's job.
+
+    lazar-lint pins SwiftLint and its swift-syntax companion itself, but checks them only when a Swift file
+    changed. So run it as the lint step does, on a throwaway repository whose last commit adds a Swift file: it then
+    judges both against the builds it wants, and a build that lacks the lint step's options or writes a
+    report this check cannot read fails here too.
+    """
+    banner = output_of("lazar-lint", [tools.lint, "--version"])
+    if not banner.startswith("lazar-lint "):
+        raise ToolError(f"lazar-lint at {tools.lint} says it is {banner!r}, not a lazar-lint build")
+    with tempfile.TemporaryDirectory() as scratch:
+        repo = Path(scratch)
+        code, report = run_lint(tools, repo=str(repo), base=probe_repository(repo))
+    if code not in (0, 2):
+        raise ToolError(f"{banner} exited {code} on one new Swift file: {LINT_EXITS.get(code, 'unexpected exit code')}")
+    findings, failures = read_report(report)
+    blocking = [failure for failure in failures if failure.blocking]
+    if blocking:
+        problems = "; ".join(f"{failure.check}: {failure.message}" for failure in blocking)
+        raise ToolError(f"{banner} cannot check Swift with these tools: {problems}")
+    for failure in failures:
+        print(f"advice  tool failure in {failure.check}: {failure.message}")
+    if (code == 2) != any(finding.blocking for finding in findings):
+        raise ToolError(f"{banner} exited {code} on one new Swift file, which its report does not explain")
+    print(f"lazar-lint: {banner}, with the SwiftLint and lazar-swift-syntax builds it pins")
+
+
+def probe_repository(repo: Path) -> str:
+    """Make a Git repository whose HEAD adds an empty Swift file to an empty base commit; return the base.
+
+    The runner's own Git settings, such as signing, stay out.
+    """
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git(*args: str) -> str:
+        argv = ["git", "-C", str(repo), "-c", "user.name=swift_checks", "-c", "user.email=swift_checks@localhost", *args]
+        done = subprocess.run(argv, capture_output=True, text=True, check=False, env=env)  # noqa: S603 -- no shell
+        if done.returncode != 0:
+            raise ToolError(f"git {args[0]} in a throwaway repository exited {done.returncode}: {done.stderr.strip()}")
+        return done.stdout.strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    (repo / SWIFT_ROOT).mkdir()
+    (repo / SWIFT_ROOT / "Probe.swift").touch()
+    git("add", SWIFT_ROOT)
+    git("commit", "-q", "-m", "add a Swift file")
+    return base
 
 
 def checked_base(base: str) -> str:
@@ -172,22 +219,27 @@ def print_report(findings: list[Finding], failures: list[Failure]) -> bool:
     return bool(blocking) or any(failure.blocking for failure in failures)
 
 
-def lint(tools: Tools, base: str) -> int:
+def run_lint(tools: Tools, *, repo: str, base: str) -> tuple[int, str]:
+    """lazar-lint's exit code and JSON report for the Swift under SWIFT_ROOT that changed since base."""
     argv = [
-        tools.lint, "--repo", ".", "--base", checked_base(base), "--swift-root", SWIFT_ROOT,
+        tools.lint, "--repo", repo, "--base", checked_base(base), "--swift-root", SWIFT_ROOT,
         "--swiftlint", tools.swiftlint, "--swift-syntax", tools.swift_syntax, "--format", "json",
     ]
     try:
         done = subprocess.run(argv, stdout=subprocess.PIPE, text=True, check=False)  # noqa: S603 -- no shell
     except OSError as error:
         raise ToolError(f"lazar-lint cannot run from {tools.lint}: {error}") from error
-    code = done.returncode
+    return done.returncode, done.stdout
+
+
+def lint(tools: Tools, base: str) -> int:
+    code, report = run_lint(tools, repo=".", base=base)
     if code in (0, 2):
-        blocks = print_report(*read_report(done.stdout))
+        blocks = print_report(*read_report(report))
         if (code == 2) != blocks:
             raise ToolError(f"lazar-lint exited {code}, which its report does not explain")
-    elif done.stdout:
-        print(done.stdout)
+    elif report:
+        print(report)
     print(f"lazar-lint exited {code}: {LINT_EXITS.get(code, 'unexpected exit code')}")
     return code
 

@@ -46,8 +46,8 @@ class StandInTools(unittest.TestCase):
         self.bin = self.dir / "tool bin"  # a space, as in a macOS Application Support path
         self.bin.mkdir()
         self.env = {
-            # The rollout's exact builds, written out here rather than read from the module under test.
-            "LAZAR_LINT": self.stand_in("lazar-lint", 'echo "lazar-lint 5a57554eb432a4ade6ec44f50bf560f6263a29a5"'),
+            "LAZAR_LINT": self.lazar_lint("5a57554eb432a4ade6ec44f50bf560f6263a29a5"),
+            # lazar-lint judges these two itself; swift-format's build is written out here rather than read from the module.
             "LAZAR_SWIFTLINT": self.stand_in("swiftlint", 'echo "0.65.1"'),
             "LAZAR_SWIFT_SYNTAX": self.stand_in("swift-syntax", 'echo "lazar-swift-syntax 0.1.0 (swift-syntax 600.0.1)"'),
             "SWIFT_FORMAT": self.stand_in("swift-format", 'echo "6.2.3"'),
@@ -59,6 +59,10 @@ class StandInTools(unittest.TestCase):
         path.chmod(0o755)
         return str(path)
 
+    def lazar_lint(self, build: str, lint: str = "echo '{\"findings\": [], \"failures\": []}'") -> str:
+        """A lazar-lint build that answers --version and otherwise runs the lint script."""
+        return self.stand_in(f"lazar-lint-{build}", f'case "$1" in --version) echo "lazar-lint {build}" ;; *) {lint} ;; esac')
+
     def run_checks(self, *argv: str, **env: str) -> tuple[int, str]:
         out = io.StringIO()
         with mock.patch.dict(os.environ, {**self.env, **env}), contextlib.redirect_stdout(out), \
@@ -68,17 +72,44 @@ class StandInTools(unittest.TestCase):
 
 
 class SwiftChecksTest(StandInTools):
-    def test_pinned_tools_pass(self) -> None:
-        self.assertEqual(self.run_checks("tools")[0], 0)
+    def test_tools_pass_with_whichever_lazar_lint_build_is_installed(self) -> None:
+        for build in ("5a57554eb432a4ade6ec44f50bf560f6263a29a5", "83b9d4417a857b8947e1566a96b9a962efe9f936"):
+            with self.subTest(build):
+                code, out = self.run_checks("tools", LAZAR_LINT=self.lazar_lint(build))
+                self.assertEqual(code, 0)
+                self.assertIn(f"lazar-lint: lazar-lint {build}, with the SwiftLint", out)
+
+    def test_tools_have_lazar_lint_check_its_swift_tools_as_the_lint_step_runs_it(self) -> None:
+        record = f'printf "%s\\n" "$@" > "{self.dir}/args"; git -C "$2" rev-parse HEAD^ > "{self.dir}/parent"; ' \
+            f'git -C "$2" status --porcelain --untracked-files=all > "{self.dir}/status"; ' \
+            f'git -C "$2" diff --name-status "$4" HEAD > "{self.dir}/files"; echo \'{{"findings": [], "failures": []}}\''
+        self.assertEqual(self.run_checks("tools", LAZAR_LINT=self.lazar_lint("abc", record))[0], 0)
+        args = (self.dir / "args").read_text().splitlines()
+        given = {flag: args[args.index(flag) + 1] for flag in ("--base", "--swift-root", "--swiftlint", "--swift-syntax", "--format")}
+        self.assertEqual(given, {
+            "--base": (self.dir / "parent").read_text().strip(), "--swift-root": "mac",
+            "--swiftlint": self.env["LAZAR_SWIFTLINT"], "--swift-syntax": self.env["LAZAR_SWIFT_SYNTAX"], "--format": "json",
+        })
+        self.assertEqual((self.dir / "files").read_text(), "A\tmac/Probe.swift\n")
+        self.assertEqual((self.dir / "status").read_text(), "")
+
+    def test_tools_pass_beside_a_non_blocking_lazar_lint_failure(self) -> None:
+        advisory = 'echo \'{"findings": [], "failures": [{"check": "duplicates", "message": "no history", "blocking": false}]}\''
+        code, out = self.run_checks("tools", LAZAR_LINT=self.lazar_lint("new", advisory))
+        self.assertEqual(code, 0)
+        self.assertIn("advice  tool failure in duplicates: no history", out)
 
     def test_a_missing_or_wrong_tool_fails(self) -> None:
+        wrong_swiftlint = (
+            'echo \'{"findings": [], "failures": [{"check": "swiftlint", "message": "wrong SwiftLint version", '
+            '"blocking": true}]}\'; exit 2'
+        )
         cases = {
-            "missing SwiftLint": ("SwiftLint", {"LAZAR_SWIFTLINT": str(self.bin / "absent")}),
-            "wrong SwiftLint": ("SwiftLint", {"LAZAR_SWIFTLINT": self.stand_in("old-swiftlint", "echo 0.57.0")}),
-            "missing companion": ("lazar-swift-syntax", {"LAZAR_SWIFT_SYNTAX": str(self.bin / "absent")}),
-            "broken companion": ("lazar-swift-syntax", {"LAZAR_SWIFT_SYNTAX": self.stand_in("crash", "exit 6")}),
             "missing lazar-lint": ("lazar-lint", {"LAZAR_LINT": str(self.bin / "absent")}),
-            "other lazar-lint build": ("lazar-lint", {"LAZAR_LINT": self.stand_in("old-lint", 'echo "lazar-lint abd2e1d"')}),
+            "not lazar-lint": ("lazar-lint", {"LAZAR_LINT": self.stand_in("other", 'echo "golangci-lint 2.1.6"')}),
+            "lazar-lint without the Swift options": ("lazar-lint", {"LAZAR_LINT": self.lazar_lint("old", "exit 3")}),
+            "lazar-lint rejects its Swift tools": ("lazar-lint", {"LAZAR_LINT": self.lazar_lint("new", wrong_swiftlint)}),
+            "lazar-lint report unreadable": ("lazar-lint", {"LAZAR_LINT": self.lazar_lint("odd", "echo findings: none")}),
             "missing swift-format": ("swift-format", {"SWIFT_FORMAT": str(self.bin / "absent")}),
             "wrong swift-format": ("swift-format", {"SWIFT_FORMAT": self.stand_in("old-format", "echo 5.10")}),
         }
