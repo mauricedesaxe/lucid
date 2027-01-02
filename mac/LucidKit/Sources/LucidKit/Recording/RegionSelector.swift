@@ -55,12 +55,19 @@ enum RegionSelector {
                 let label = "\(Int(selection.width)) × \(Int(selection.height))" as NSString
                 label.draw(
                     at: CGPoint(x: selection.minX + 6, y: selection.maxY + 6),
-                    withAttributes: [.foregroundColor: NSColor.white, .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)])
+                    withAttributes: [
+                        .foregroundColor: NSColor.white,
+                        .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium),
+                    ])
             } else {
                 let hint = "Drag to choose the area to record. Press Escape to cancel." as NSString
-                let attributes: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 18, weight: .medium)]
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 18, weight: .medium),
+                ]
                 let size = hint.size(withAttributes: attributes)
-                hint.draw(at: CGPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2), withAttributes: attributes)
+                hint.draw(
+                    at: CGPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2),
+                    withAttributes: attributes)
             }
         }
 
@@ -73,10 +80,11 @@ enum RegionSelector {
         override func mouseDragged(with event: NSEvent) {
             guard let origin else { return }
             let point = convert(event.locationInWindow, from: nil)
-            selection = CGRect(
-                x: min(origin.x, point.x), y: min(origin.y, point.y),
-                width: abs(point.x - origin.x), height: abs(point.y - origin.y)
-            ).integral
+            selection =
+                CGRect(
+                    x: min(origin.x, point.x), y: min(origin.y, point.y),
+                    width: abs(point.x - origin.x), height: abs(point.y - origin.y)
+                ).integral
             needsDisplay = true
         }
 
@@ -87,7 +95,10 @@ enum RegionSelector {
                 return
             }
             // AppKit counts up from the bottom; ScreenCaptureKit counts down from the top.
-            done?(CGRect(x: selection.minX, y: bounds.height - selection.maxY, width: selection.width, height: selection.height))
+            done?(
+                CGRect(
+                    x: selection.minX, y: bounds.height - selection.maxY, width: selection.width,
+                    height: selection.height))
         }
 
         override func keyDown(with event: NSEvent) {
@@ -103,7 +114,9 @@ enum RedactionSelector {
     /// The areas in global points from the top-left of the main display, or nil when cancelled.
     static func select(on screen: NSScreen, keeping existing: [CGRect]) async -> [CGRect]? {
         await withCheckedContinuation { continuation in
-            let window = RedactionWindow(screen: screen, existing: existing) { areas in continuation.resume(returning: areas) }
+            let window = RedactionWindow(screen: screen, existing: existing) { areas in
+                continuation.resume(returning: areas)
+            }
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
         }
@@ -147,12 +160,16 @@ enum RedactionSelector {
 
         /// A global top-left rectangle in this view's points.
         func localRect(_ global: CGRect) -> CGRect {
-            CGRect(x: global.minX - screenFrame.minX, y: mainHeight - global.maxY - screenFrame.minY, width: global.width, height: global.height)
+            CGRect(
+                x: global.minX - screenFrame.minX, y: mainHeight - global.maxY - screenFrame.minY, width: global.width,
+                height: global.height)
         }
 
         /// This view's rectangle in global top-left points.
         func globalRect(_ local: CGRect) -> CGRect {
-            CGRect(x: local.minX + screenFrame.minX, y: mainHeight - (local.maxY + screenFrame.minY), width: local.width, height: local.height)
+            CGRect(
+                x: local.minX + screenFrame.minX, y: mainHeight - (local.maxY + screenFrame.minY), width: local.width,
+                height: local.height)
         }
 
         override func draw(_ dirtyRect: NSRect) {
@@ -166,12 +183,16 @@ enum RedactionSelector {
                 border.lineWidth = 1
                 border.stroke()
             }
-            let hint = areas.isEmpty
+            let hint =
+                areas.isEmpty
                 ? "Drag over what to hide from the whole recording. Press Return when done, Escape to cancel."
                 : "Drag to add another area, click one to remove it. Press Return when done, Escape to cancel."
-            let attributes: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 16, weight: .medium)]
+            let attributes: [NSAttributedString.Key: Any] = [
+                .foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 16, weight: .medium),
+            ]
             let size = (hint as NSString).size(withAttributes: attributes)
-            (hint as NSString).draw(at: CGPoint(x: bounds.midX - size.width / 2, y: bounds.maxY - 80), withAttributes: attributes)
+            (hint as NSString).draw(
+                at: CGPoint(x: bounds.midX - size.width / 2, y: bounds.maxY - 80), withAttributes: attributes)
         }
 
         override func mouseDown(with event: NSEvent) {
@@ -182,7 +203,11 @@ enum RedactionSelector {
         override func mouseDragged(with event: NSEvent) {
             guard let origin else { return }
             let point = convert(event.locationInWindow, from: nil)
-            dragging = CGRect(x: min(origin.x, point.x), y: min(origin.y, point.y), width: abs(point.x - origin.x), height: abs(point.y - origin.y))
+            dragging =
+                CGRect(
+                    x: min(origin.x, point.x), y: min(origin.y, point.y), width: abs(point.x - origin.x),
+                    height: abs(point.y - origin.y)
+                )
                 .integral
             needsDisplay = true
         }

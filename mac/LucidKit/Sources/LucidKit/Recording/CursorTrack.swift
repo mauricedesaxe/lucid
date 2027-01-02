@@ -138,7 +138,8 @@ public struct CursorEvents: Sendable {
             },
             clicks: clicks.compactMap { click in
                 time(click.host).map {
-                    CursorTrack.Click(t: $0, x: click.point.x, y: click.point.y, button: click.button, phase: click.phase)
+                    CursorTrack.Click(
+                        t: $0, x: click.point.x, y: click.point.y, button: click.button, phase: click.phase)
                 }
             },
             typing: bursts.bursts,

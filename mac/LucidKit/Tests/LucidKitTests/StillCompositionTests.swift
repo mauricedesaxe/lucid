@@ -22,11 +22,14 @@ struct Fixture {
 func syntheticWallpaper() throws -> CGImage {
     let width = 640
     let height = 400
-    let context = try #require(CGContext(
-        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-        space: StillRenderer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ))
-    let bands: [RGBA] = [RGBA(hex: 0x1D3557), RGBA(hex: 0x457B9D), RGBA(hex: 0xA8DADC), RGBA(hex: 0xF1FAEE), RGBA(hex: 0xE63946)]
+    let context = try #require(
+        CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: StillRenderer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+    let bands: [RGBA] = [
+        RGBA(hex: 0x1D3557), RGBA(hex: 0x457B9D), RGBA(hex: 0xA8DADC), RGBA(hex: 0xF1FAEE), RGBA(hex: 0xE63946),
+    ]
     for (index, color) in bands.enumerated() {
         context.setFillColor(color.cgColor)
         context.fill(CGRect(x: index * width / bands.count, y: 0, width: width / bands.count + 1, height: height))
@@ -37,10 +40,11 @@ func syntheticWallpaper() throws -> CGImage {
 }
 
 func solidImage(width: Int, height: Int, color: RGBA) throws -> CGImage {
-    let context = try #require(CGContext(
-        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-        space: StillRenderer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ))
+    let context = try #require(
+        CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: StillRenderer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
     context.setFillColor(color.cgColor)
     context.fill(CGRect(x: 0, y: 0, width: width, height: height))
     return try #require(context.makeImage())
@@ -67,7 +71,9 @@ func solidImage(width: Int, height: Int, color: RGBA) throws -> CGImage {
         var generator = SeededGenerator(seed: 0x5C9)
         for aspect in AspectPreset.allCases {
             for _ in 0..<2000 {
-                let size = PixelSize(width: Int.random(in: 1...6016, using: &generator), height: Int.random(in: 1...6016, using: &generator))
+                let size = PixelSize(
+                    width: Int.random(in: 1...6016, using: &generator),
+                    height: Int.random(in: 1...6016, using: &generator))
                 let failure = Self.violation(size, aspect)
                 #expect(failure == nil, "\(aspect.rawValue) \(size): \(failure ?? "")")
                 if failure != nil { return }
@@ -87,10 +93,16 @@ func solidImage(width: Int, height: Int, color: RGBA) throws -> CGImage {
         let bottom = canvas.height - rect.maxY
         let pad = CGFloat(layout.padding)
         let epsilon: CGFloat = 1e-6
-        if abs(left - right) > 1 + epsilon || abs(top - bottom) > 1 + epsilon { return "not centred: \(left) \(right) \(top) \(bottom)" }
-        if min(left, right, top, bottom) < pad - epsilon { return "closer than the padding \(pad): \(left) \(right) \(top) \(bottom)" }
+        if abs(left - right) > 1 + epsilon || abs(top - bottom) > 1 + epsilon {
+            return "not centred: \(left) \(right) \(top) \(bottom)"
+        }
+        if min(left, right, top, bottom) < pad - epsilon {
+            return "closer than the padding \(pad): \(left) \(right) \(top) \(bottom)"
+        }
         // The card keeps the screenshot's shape.
-        if abs(rect.width * CGFloat(size.height) - rect.height * CGFloat(size.width)) > epsilon * rect.width * CGFloat(size.height) + 1e-3 {
+        if abs(rect.width * CGFloat(size.height) - rect.height * CGFloat(size.width)) > epsilon * rect.width
+            * CGFloat(size.height) + 1e-3
+        {
             return "card changed shape: \(rect.size)"
         }
         if let fixed = aspect.fixedSize {
@@ -98,15 +110,21 @@ func solidImage(width: Int, height: Int, color: RGBA) throws -> CGImage {
             // Fitted: it touches the padding on at least one axis.
             if min(left, right) - pad > 1 + epsilon, min(top, bottom) - pad > 1 + epsilon { return "not fitted" }
         } else {
-            if layout.scale != 1 || rect.width != CGFloat(size.width) || rect.height != CGFloat(size.height) { return "resampled" }
-            if rect.minX != rect.minX.rounded() || rect.minY != rect.minY.rounded() { return "origin off the pixel grid" }
+            if layout.scale != 1 || rect.width != CGFloat(size.width) || rect.height != CGFloat(size.height) {
+                return "resampled"
+            }
+            if rect.minX != rect.minX.rounded() || rect.minY != rect.minY.rounded() {
+                return "origin off the pixel grid"
+            }
             if let ratio = aspect.ratio {
                 // Exact ratio up to the one pixel needed to round the long side.
                 let target = CGFloat(ratio.width) / CGFloat(ratio.height)
                 if abs(canvas.width - canvas.height * target) > 1, abs(canvas.height - canvas.width / target) > 1 {
                     return "canvas \(layout.canvas) is not \(ratio.width):\(ratio.height)"
                 }
-            } else if layout.canvas != PixelSize(width: size.width + 2 * layout.padding, height: size.height + 2 * layout.padding) {
+            } else if layout.canvas
+                != PixelSize(width: size.width + 2 * layout.padding, height: size.height + 2 * layout.padding)
+            {
                 return "auto canvas adds more than the padding"
             }
         }
@@ -135,7 +153,9 @@ func solidImage(width: Int, height: Int, color: RGBA) throws -> CGImage {
                         bytes += [pixel.r, pixel.g, pixel.b, pixel.a]
                     }
                     let buffer = PixelBuffer(width: width, height: height, bytes: bytes)
-                    let inkPixels = (0..<(width * height)).filter { pattern & (1 << $0) != 0 }.map { ($0 % width, $0 / width) }
+                    let inkPixels = (0..<(width * height)).filter { pattern & (1 << $0) != 0 }.map {
+                        ($0 % width, $0 / width)
+                    }
                     let result = StillComposition.contentBounds(of: buffer, tolerance: 0)
                     let failure: String?
                     if inkPixels.isEmpty {
@@ -143,8 +163,12 @@ func solidImage(width: Int, height: Int, color: RGBA) throws -> CGImage {
                     } else if let (rect, found) = result {
                         let xs = inkPixels.map(\.0)
                         let ys = inkPixels.map(\.1)
-                        let expected = PixelRect(x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()! + 1, height: ys.max()! - ys.min()! + 1)
-                        failure = found != border ? "wrong border colour" : (rect == expected ? nil : "got \(rect), expected \(expected)")
+                        let expected = PixelRect(
+                            x: xs.min()!, y: ys.min()!, width: xs.max()! - xs.min()! + 1,
+                            height: ys.max()! - ys.min()! + 1)
+                        failure =
+                            found != border
+                            ? "wrong border colour" : (rect == expected ? nil : "got \(rect), expected \(expected)")
                     } else {
                         failure = "content was trimmed away"
                     }
@@ -180,17 +204,21 @@ func solidImage(width: Int, height: Int, color: RGBA) throws -> CGImage {
             .wide: PixelSize(width: 59, height: 33), .standard: PixelSize(width: 44, height: 33),
         ]
         for aspect in AspectPreset.allCases {
-            let still = try #require(StillRenderer.render(tiny, scale: 2, style: StillStyle(aspect: aspect, cornerRadius: 40, shadow: 1)))
-            #expect(PixelSize(width: still.image.width, height: still.image.height) == (aspect.fixedSize ?? expected[aspect]), "\(aspect.rawValue)")
+            let still = try #require(
+                StillRenderer.render(tiny, scale: 2, style: StillStyle(aspect: aspect, cornerRadius: 40, shadow: 1)))
+            #expect(
+                PixelSize(width: still.image.width, height: still.image.height)
+                    == (aspect.fixedSize ?? expected[aspect]), "\(aspect.rawValue)")
         }
     }
 
     @Test func balanceLeavesAScreenshotWithNoEmptyBorderAsItIs() throws {
         // Like a display capture: every edge has content, so there is no border to trim or replace.
-        let context = try #require(CGContext(
-            data: nil, width: 240, height: 120, bitsPerComponent: 8, bytesPerRow: 0,
-            space: StillRenderer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
+        let context = try #require(
+            CGContext(
+                data: nil, width: 240, height: 120, bitsPerComponent: 8, bytesPerRow: 0,
+                space: StillRenderer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
         // Checks of 10 px, so no edge row or column is one colour.
         for column in 0..<24 {
             for row in 0..<12 {

@@ -78,8 +78,10 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, Recordin
         guard sample.isValid, !failed else { return }
         switch type {
         case .screen:
-            guard let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
-                as? [[SCStreamFrameInfo: Any]])?.first,
+            guard
+                let info =
+                    (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+                    as? [[SCStreamFrameInfo: Any]])?.first,
                 let status = (info[.status] as? Int).flatMap(SCFrameStatus.init(rawValue:)), status == .complete,
                 let frame = sample.imageBuffer
             else { return }
@@ -99,7 +101,9 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, Recordin
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) {
         // Stopping from macOS's own screen recording control is a stop, not a failure.
-        if (error as NSError).domain == SCStreamErrorDomain, (error as NSError).code == SCStreamError.userStopped.rawValue {
+        if (error as NSError).domain == SCStreamErrorDomain,
+            (error as NSError).code == SCStreamError.userStopped.rawValue
+        {
             onStoppedBySystem()
             return
         }

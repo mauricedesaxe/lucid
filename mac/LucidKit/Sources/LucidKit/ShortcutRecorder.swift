@@ -39,7 +39,7 @@ struct ShortcutRecorder: View {
         message = nil
         screenshots.pauseShortcut()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.keyCode == 53 { // Escape cancels.
+            if event.keyCode == 53 {  // Escape cancels.
                 stop()
                 return nil
             }

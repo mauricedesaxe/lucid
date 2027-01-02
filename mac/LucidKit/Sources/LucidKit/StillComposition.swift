@@ -20,10 +20,12 @@ public struct PixelBuffer: Equatable, Sendable {
         let height = image.height
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
         let drawn = bytes.withUnsafeMutableBytes { raw -> Bool in
-            guard let context = CGContext(
-                data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                space: StillRenderer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { return false }
+            guard
+                let context = CGContext(
+                    data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: StillRenderer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            else { return false }
             context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
@@ -61,7 +63,8 @@ public struct RGBA8: Equatable, Hashable, Sendable {
         // Un-premultiply for drawing; a transparent pixel has no colour.
         guard a > 0 else { return RGBA(red: 0, green: 0, blue: 0, alpha: 0) }
         let alpha = Double(a) / 255
-        return RGBA(red: Double(r) / 255 / alpha, green: Double(g) / 255 / alpha, blue: Double(b) / 255 / alpha, alpha: alpha)
+        return RGBA(
+            red: Double(r) / 255 / alpha, green: Double(g) / 255 / alpha, blue: Double(b) / 255 / alpha, alpha: alpha)
     }
 }
 
@@ -103,7 +106,9 @@ public enum StillComposition {
     /// The smallest rectangle holding every pixel that differs from the border colour, which is the colour of the
     /// top-left pixel. Rows and columns made only of that colour are trimmed from each edge.
     /// Returns nil when there is nothing to trim against: the whole image is that colour.
-    public static func contentBounds(of pixels: PixelBuffer, tolerance: Int = borderTolerance) -> (rect: PixelRect, border: RGBA8)? {
+    public static func contentBounds(of pixels: PixelBuffer, tolerance: Int = borderTolerance) -> (
+        rect: PixelRect, border: RGBA8
+    )? {
         guard pixels.width > 0, pixels.height > 0 else { return nil }
         let border = pixels.pixel(x: 0, y: 0)
         func rowIsBorder(_ y: Int) -> Bool {
@@ -148,8 +153,10 @@ public enum StillComposition {
             let available = CGSize(width: fixed.width - 2 * padding, height: fixed.height - 2 * padding)
             let scale = min(available.width / CGFloat(width), available.height / CGFloat(height))
             let size = CGSize(width: CGFloat(width) * scale, height: CGFloat(height) * scale)
-            let origin = CGPoint(x: (CGFloat(fixed.width) - size.width) / 2, y: (CGFloat(fixed.height) - size.height) / 2)
-            return StillLayout(canvas: fixed, content: CGRect(origin: origin, size: size), scale: scale, padding: padding)
+            let origin = CGPoint(
+                x: (CGFloat(fixed.width) - size.width) / 2, y: (CGFloat(fixed.height) - size.height) / 2)
+            return StillLayout(
+                canvas: fixed, content: CGRect(origin: origin, size: size), scale: scale, padding: padding)
         }
         let padding = padding(for: PixelSize(width: width, height: height))
         var canvasWidth = width + 2 * padding

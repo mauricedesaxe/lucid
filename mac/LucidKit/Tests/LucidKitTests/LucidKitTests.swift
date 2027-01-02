@@ -7,8 +7,9 @@ import Testing
 @Suite struct MenuTests {
     @Test func menuListsTheFiveItemsInOrder() {
         #expect(MenuCommand.sections.flatMap { $0 } == [.newScreenshot, .newRecording, .openLibrary, .settings, .quit])
-        #expect(MenuCommand.sections.flatMap { $0 }.map(\.title)
-            == ["New Screenshot", "New Recording", "Open Library", "Settings…", "Quit Lucid"])
+        #expect(
+            MenuCommand.sections.flatMap { $0 }.map(\.title)
+                == ["New Screenshot", "New Recording", "Open Library", "Settings…", "Quit Lucid"])
     }
 
     @Test func everyItemIsEnabledNowThatScreenshotsAndRecordingShip() {
@@ -36,8 +37,9 @@ import Testing
         (.inputMonitoring, "Privacy_ListenEvent"),
     ])
     func settingsURLOpensThatPermissionsPane(permission: Permission, anchor: String) {
-        #expect(permission.settingsURL.absoluteString
-            == "x-apple.systempreferences:com.apple.preference.security?\(anchor)")
+        #expect(
+            permission.settingsURL.absoluteString
+                == "x-apple.systempreferences:com.apple.preference.security?\(anchor)")
     }
 
     @Test(arguments: [

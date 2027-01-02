@@ -16,10 +16,11 @@ import Testing
         for _ in 0..<maxLength {
             var next: [[Action]] = []
             for sequence in frontier {
-                let earliest: Int64 = switch sequence.last {
-                case .pause(let t), .resume(let t): t
-                case nil: 0
-                }
+                let earliest: Int64 =
+                    switch sequence.last {
+                    case .pause(let t), .resume(let t): t
+                    case nil: 0
+                    }
                 for time in earliest...maxTime {
                     next.append(sequence + [.pause(time)])
                     next.append(sequence + [.resume(time)])
@@ -113,9 +114,13 @@ import Testing
             for sample in Int64(0)...7 {
                 let expected = Self.expectedTime(of: sample, after: actions).map(Double.init)
                 let host = CMTime(value: sample * 1_000_000_000, timescale: 1_000_000_000)
-                #expect(clock.timeline?.recordingTime(at: host).map(CMTimeGetSeconds) == expected, "\(actions) at \(sample)")
+                #expect(
+                    clock.timeline?.recordingTime(at: host).map(CMTimeGetSeconds) == expected, "\(actions) at \(sample)"
+                )
                 for track in tracks {
-                    #expect(track.timeline?.recordingTime(at: host).map(CMTimeGetSeconds) == expected, "\(actions) at \(sample)")
+                    #expect(
+                        track.timeline?.recordingTime(at: host).map(CMTimeGetSeconds) == expected,
+                        "\(actions) at \(sample)")
                 }
                 checked += 1
             }
@@ -169,7 +174,8 @@ import Testing
                     event.flags = flags
                     let log = KeyPressLog(clock: { pressedAt })
                     let proxy = try #require(OpaquePointer(bitPattern: 1))
-                    _ = typingTapCallback(proxy, down ? .keyDown : .keyUp, event, Unmanaged.passUnretained(log).toOpaque())
+                    _ = typingTapCallback(
+                        proxy, down ? .keyDown : .keyUp, event, Unmanaged.passUnretained(log).toOpaque())
                     var events = CursorEvents()
                     for press in log.all { events.key(.keyDown, at: press) }
                     let track = events.track(timeline: timeline, sources: [], typingAvailable: true)

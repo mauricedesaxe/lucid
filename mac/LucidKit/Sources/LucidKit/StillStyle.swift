@@ -193,7 +193,8 @@ public struct StillStyleStore: Sendable {
     }
 
     public var style: StillStyle {
-        guard let data = defaults.data(forKey: key), let style = try? JSONDecoder().decode(StillStyle.self, from: data) else {
+        guard let data = defaults.data(forKey: key), let style = try? JSONDecoder().decode(StillStyle.self, from: data)
+        else {
             return .standard
         }
         return style.clamped

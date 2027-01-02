@@ -41,12 +41,16 @@ public final class CaptureLibrary {
     /// Reads the folder again, newest first.
     public func reload() {
         let keys: [URLResourceKey] = [.creationDateKey]
-        let urls = (try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
-        items = urls
+        let urls =
+            (try? fileManager.contentsOfDirectory(
+                at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+        items =
+            urls
             .filter { $0.pathExtension.lowercased() == "png" }
             .map { url in
                 let values = try? url.resourceValues(forKeys: Set(keys))
-                return LibraryItem(url: url, created: values?.creationDate ?? .distantPast, pixelSize: Self.pixelSize(of: url))
+                return LibraryItem(
+                    url: url, created: values?.creationDate ?? .distantPast, pixelSize: Self.pixelSize(of: url))
             }
             .sorted(by: Self.newestFirst)
     }
@@ -64,14 +68,18 @@ public final class CaptureLibrary {
 
     /// Saves a styled copy beside `original` as "<name> styled.png", leaving the original untouched.
     @discardableResult
-    public func saveStyled(_ still: StyledStill, from original: LibraryItem, at date: Date = .now) throws -> LibraryItem {
+    public func saveStyled(_ still: StyledStill, from original: LibraryItem, at date: Date = .now) throws -> LibraryItem
+    {
         try write(still.image, scale: still.scale, to: nextFileURL(base: original.name + " styled"), created: date)
     }
 
     private func write(_ image: CGImage, scale: CGFloat, to url: URL, created date: Date) throws -> LibraryItem {
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
         let staging = folder.appending(path: ".\(UUID().uuidString).png")
-        guard let destination = CGImageDestinationCreateWithURL(staging as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+        guard
+            let destination = CGImageDestinationCreateWithURL(
+                staging as CFURL, UTType.png.identifier as CFString, 1, nil)
+        else {
             throw LibraryError.cannotWrite(url)
         }
         let dpi = 72 * scale
@@ -133,7 +141,9 @@ public final class CaptureLibrary {
     public func copy(_ item: LibraryItem, to pasteboard: NSPasteboard = .general) throws {
         if let marks = try StillAnnotations.read(for: item.url)?.marks, !marks.isEmpty {
             let (redacted, scale) = try StillMarkRenderer.redacted(at: item.url)
-            guard let data = StillRenderer.pngData(redacted, scale: scale) else { throw LibraryError.cannotCopy(item.url) }
+            guard let data = StillRenderer.pngData(redacted, scale: scale) else {
+                throw LibraryError.cannotCopy(item.url)
+            }
             copy(png: data, to: pasteboard)
             return
         }
@@ -170,7 +180,8 @@ public final class CaptureLibrary {
     }
 
     static let nameFormat = Date.VerbatimFormatStyle(
-        format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) at \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)",
+        format:
+            "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) at \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)",
         timeZone: .current,
         calendar: Calendar(identifier: .gregorian)
     )

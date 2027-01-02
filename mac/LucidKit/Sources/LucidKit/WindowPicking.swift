@@ -45,7 +45,9 @@ public enum WindowPicking {
     ///
     /// `windows` is in front-to-back order, as `CGWindowListCopyWindowInfo` returns it. Menus, the Dock,
     /// invisible windows and Lucid's own windows are skipped.
-    public static func window(at point: CGPoint, in windows: [WindowCandidate], excluding ownPID: pid_t) -> WindowCandidate? {
+    public static func window(at point: CGPoint, in windows: [WindowCandidate], excluding ownPID: pid_t)
+        -> WindowCandidate?
+    {
         windows.first { window in
             window.layer == 0
                 && window.alpha > 0

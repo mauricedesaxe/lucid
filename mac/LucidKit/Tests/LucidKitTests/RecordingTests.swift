@@ -109,7 +109,9 @@ import Testing
 @Suite struct RecordingMessageTests {
     @Test func aDescriptionWithoutAFullStopEndsAsASentence() {
         let failure = RecordingWriter.Failure.writer("The operation could not be completed")
-        #expect(RecordingController.message(for: failure) == "Lucid could not write the video: The operation could not be completed.")
+        #expect(
+            RecordingController.message(for: failure)
+                == "Lucid could not write the video: The operation could not be completed.")
         #expect(RecordingController.message(for: RecordingWriter.Failure.notStarted) == "The recording never started.")
     }
 }

@@ -9,7 +9,8 @@ struct AnnotationsGenerator {
     var random: SeededGenerator
 
     static let strings = [
-        "", "Text", "It's still grey.", "Export CSV", "café ✓ 日本語 🙂", "quote \" backslash \\ slash /", "line\nbreak\ttab",
+        "", "Text", "It's still grey.", "Export CSV", "café ✓ 日本語 🙂", "quote \" backslash \\ slash /",
+        "line\nbreak\ttab",
         "\u{0}\u{1F}", String(repeating: "long ", count: 200), "👩🏽‍💻🏳️‍🌈", "e\u{301}",
     ]
 
@@ -33,41 +34,54 @@ struct AnnotationsGenerator {
     }
 
     mutating func string() -> String {
-        Bool.random(using: &random) ? Self.strings.randomElement(using: &random)! : String((0..<Int.random(in: 0...40, using: &random)).map { _ in
-            Character(Unicode.Scalar(UInt32.random(in: 0x20...0x2FFF, using: &random)) ?? "x")
-        })
+        Bool.random(using: &random)
+            ? Self.strings.randomElement(using: &random)!
+            : String(
+                (0..<Int.random(in: 0...40, using: &random)).map { _ in
+                    Character(Unicode.Scalar(UInt32.random(in: 0x20...0x2FFF, using: &random)) ?? "x")
+                })
     }
 
     mutating func color() -> RGBA {
-        Bool.random(using: &random) ? MarkPalette.colors.randomElement(using: &random)! : RGBA(red: unit(), green: unit(), blue: unit(), alpha: unit())
+        Bool.random(using: &random)
+            ? MarkPalette.colors.randomElement(using: &random)!
+            : RGBA(red: unit(), green: unit(), blue: unit(), alpha: unit())
     }
 
     mutating func mark() -> StillMark {
-        let shape: MarkShape = switch MarkKind.allCases.randomElement(using: &random)! {
-        case .arrow: .arrow(tail: point(), head: point())
-        case .box: .box(rect())
-        case .circle: .circle(rect())
-        case .ink: .ink(InkStroke((0..<Int.random(in: 2...300, using: &random)).map { _ in point() })!)
-        case .highlight: .highlight(rect())
-        case .step: .step(rect(), number: StepNumber(Int.random(in: 1...Int.max, using: &random))!)
-        case .text: .text(rect(), string())
-        case .mask: .mask(rect(), MaskStyle.allCases.randomElement(using: &random)!)
-        }
+        let shape: MarkShape =
+            switch MarkKind.allCases.randomElement(using: &random)! {
+            case .arrow: .arrow(tail: point(), head: point())
+            case .box: .box(rect())
+            case .circle: .circle(rect())
+            case .ink: .ink(InkStroke((0..<Int.random(in: 2...300, using: &random)).map { _ in point() })!)
+            case .highlight: .highlight(rect())
+            case .step: .step(rect(), number: StepNumber(Int.random(in: 1...Int.max, using: &random))!)
+            case .text: .text(rect(), string())
+            case .mask: .mask(rect(), MaskStyle.allCases.randomElement(using: &random)!)
+            }
         var mark = StillMark(
-            id: UUID(uuid: (0..<16).map { _ in UInt8.random(in: 0...255, using: &random) }.withUnsafeBytes { $0.load(as: uuid_t.self) }),
+            id: UUID(
+                uuid: (0..<16).map { _ in UInt8.random(in: 0...255, using: &random) }.withUnsafeBytes {
+                    $0.load(as: uuid_t.self)
+                }),
             shape: shape, color: color(),
-            lineWidth: Bool.random(using: &random) ? StillMark.defaultLineWidth : max(unit(), Double.leastNonzeroMagnitude),
+            lineWidth: Bool.random(using: &random)
+                ? StillMark.defaultLineWidth : max(unit(), Double.leastNonzeroMagnitude),
             note: Bool.random(using: &random) ? string() : nil
         )
         // Moves the editor makes, including pushing a mark flush against an edge.
         for _ in 0..<Int.random(in: 0...3, using: &random) {
-            mark = mark.moved(dx: Double.random(in: -2...2, using: &random), dy: Double.random(in: -2...2, using: &random))
+            mark = mark.moved(
+                dx: Double.random(in: -2...2, using: &random), dy: Double.random(in: -2...2, using: &random))
         }
         return mark
     }
 
     mutating func document() -> StillAnnotations {
-        let image = AnnotatedImage(name: string() + ".png", width: Int.random(in: 1...16384, using: &random), height: Int.random(in: 1...16384, using: &random))
+        let image = AnnotatedImage(
+            name: string() + ".png", width: Int.random(in: 1...16384, using: &random),
+            height: Int.random(in: 1...16384, using: &random))
         return StillAnnotations(image: image, marks: (0..<Int.random(in: 0...12, using: &random)).map { _ in mark() })
     }
 }
@@ -101,7 +115,9 @@ struct AnnotationsGenerator {
     }
 
     @Test func noFileReadsAsNoMarks() throws {
-        #expect(try StillAnnotations.read(for: FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).png")) == nil)
+        #expect(
+            try StillAnnotations.read(
+                for: FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).png")) == nil)
     }
 
     static let valid = """
@@ -145,13 +161,16 @@ struct AnnotationsGenerator {
 
     @Test func twoMarksWithOneIdAreRefused() throws {
         let mark = StillMark(shape: .box(NormalizedRect(x: 0, y: 0, width: 1, height: 1)), color: RGBA(hex: 0xFF3B30))
-        let data = try StillAnnotations(image: AnnotatedImage(name: "a.png", width: 1, height: 1), marks: [mark, mark]).encoded()
+        let data = try StillAnnotations(image: AnnotatedImage(name: "a.png", width: 1, height: 1), marks: [mark, mark])
+            .encoded()
         #expect(throws: DecodingError.self) { try StillAnnotations.decode(data) }
     }
 
     /// The example in docs/annotations.md is the real format: it decodes, and it shows every kind of mark.
     @Test func theDocumentedExampleDecodes() throws {
-        let doc = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../docs/annotations.md").standardized
+        let doc = URL(filePath: #filePath).deletingLastPathComponent().appending(
+            path: "../../../../docs/annotations.md"
+        ).standardized
         let text = try String(contentsOf: doc, encoding: .utf8)
         let start = try #require(text.range(of: "```json\n"))
         let end = try #require(text.range(of: "\n```", range: start.upperBound..<text.endIndex))

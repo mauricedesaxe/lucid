@@ -86,7 +86,8 @@ struct ResolvedTarget {
             let filter = SCContentFilter(display: display, excludingApplications: lucid, exceptingWindows: [])
             let info = SCShareableContent.info(for: filter)
             return ResolvedTarget(
-                filter: filter, sourceRect: rect, screenRect: rect.offsetBy(dx: display.frame.minX, dy: display.frame.minY),
+                filter: filter, sourceRect: rect,
+                screenRect: rect.offsetBy(dx: display.frame.minX, dy: display.frame.minY),
                 size: CaptureSize(points: rect.size, scale: CGFloat(info.pointPixelScale)),
                 name: "Area of \(displayName(display))")
         case .window(let id):

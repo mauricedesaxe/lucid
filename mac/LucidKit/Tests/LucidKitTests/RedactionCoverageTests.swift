@@ -47,16 +47,22 @@ import Testing
         var checkedFrames = 0
         for (start, end) in Self.ranges {
             let marks = Self.rects.map { rect in
-                TimedMark(mark: StillMark(shape: .mask(rect, .solid), color: RGBA(hex: 0x1C1C1E)), start: start, end: end)
+                TimedMark(
+                    mark: StillMark(shape: .mask(rect, .solid), color: RGBA(hex: 0x1C1C1E)), start: start, end: end)
             }
-            try RecordingAnnotations(video: AnnotatedVideo(name: RecordingPackager.videoFile, width: Self.size.width, height: Self.size.height), marks: marks)
-                .write(in: folder)
+            try RecordingAnnotations(
+                video: AnnotatedVideo(
+                    name: RecordingPackager.videoFile, width: Self.size.width, height: Self.size.height), marks: marks
+            )
+            .write(in: folder)
             let export = try await RecordingExporter.export(folder: folder)
             let frames = try await Self.frames(of: export)
             // Every source frame is kept, and a held frame is cut where the range starts and ends.
             let cuts = Self.frameTimes + [start, end].compactMap { $0 }.filter { $0 < Self.clipEnd }
             for cut in cuts {
-                #expect(frames.contains { abs($0.time - cut) < 0.002 }, "no frame starts at \(cut) s for \(start)–\(String(describing: end))")
+                #expect(
+                    frames.contains { abs($0.time - cut) < 0.002 },
+                    "no frame starts at \(cut) s for \(start)–\(String(describing: end))")
             }
             for (index, frame) in frames.enumerated() {
                 let until = index + 1 < frames.count ? frames[index + 1].time : Self.clipEnd
@@ -64,12 +70,17 @@ import Testing
                 for rect in Self.rects {
                     let uncovered = Self.uncoveredPixels(rect, in: frame.pixels)
                     if shown {
-                        #expect(uncovered == 0, "frame at \(frame.time) s, redaction \(start)–\(String(describing: end)), \(rect): \(uncovered) pixels uncovered")
+                        #expect(
+                            uncovered == 0,
+                            "frame at \(frame.time) s, redaction \(start)–\(String(describing: end)), \(rect): \(uncovered) pixels uncovered"
+                        )
                     }
                 }
                 if !shown {
                     // Outside every range the picture is untouched, so the check is not passing a dark export.
-                    #expect(Self.uncoveredPixels(Self.rects[0], in: frame.pixels) > 0, "frame at \(frame.time) s is covered outside \(start)–\(String(describing: end))")
+                    #expect(
+                        Self.uncoveredPixels(Self.rects[0], in: frame.pixels) > 0,
+                        "frame at \(frame.time) s is covered outside \(start)–\(String(describing: end))")
                 }
                 checkedFrames += 1
             }
@@ -84,10 +95,16 @@ import Testing
         let folder = try Self.clipFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let original = try Data(contentsOf: folder.appending(path: RecordingPackager.videoFile))
-        let box = StillMark(shape: .box(NormalizedRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6)), color: RGBA(hex: 0xFF3B30), lineWidth: 0.05)
+        let box = StillMark(
+            shape: .box(NormalizedRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6)), color: RGBA(hex: 0xFF3B30),
+            lineWidth: 0.05)
         try RecordingAnnotations(
             video: AnnotatedVideo(name: RecordingPackager.videoFile, width: Self.size.width, height: Self.size.height),
-            marks: [TimedMark(mark: box, start: 0.27537, end: 0.42563, source: SourceRect(CGRect(x: 0, y: 0, width: 320, height: 180)))]
+            marks: [
+                TimedMark(
+                    mark: box, start: 0.27537, end: 0.42563,
+                    source: SourceRect(CGRect(x: 0, y: 0, width: 320, height: 180)))
+            ]
         ).write(in: folder)
         let frames = try await Self.frames(of: try await RecordingExporter.export(folder: folder))
         // On the box's left edge, 9 pixels wide from x 64, halfway down.
@@ -98,10 +115,13 @@ import Testing
             let until = index + 1 < frames.count ? frames[index + 1].time : Self.clipEnd
             let pixel = frame.pixels.pixel(x: x, y: y)
             let red = pixel.r > 180 && pixel.g < 120
-            #expect(red == (until > 0.27537 + tick && frame.time < 0.42563 - tick), "frame at \(frame.time) s: \(pixel)")
+            #expect(
+                red == (until > 0.27537 + tick && frame.time < 0.42563 - tick), "frame at \(frame.time) s: \(pixel)")
         }
         // Drawn from a frame cut out of the one held from 0.25 s, and gone from a cut of the one held from 0.3 s.
-        #expect(frames.map(\.time).contains { abs($0 - 0.275) < 0.002 } && frames.map(\.time).contains { abs($0 - 0.425) < 0.002 })
+        #expect(
+            frames.map(\.time).contains { abs($0 - 0.275) < 0.002 }
+                && frames.map(\.time).contains { abs($0 - 0.425) < 0.002 })
         #expect(try Data(contentsOf: folder.appending(path: RecordingPackager.videoFile)) == original)
     }
 
@@ -109,16 +129,23 @@ import Testing
     @Test func unreadableMarksWriteNoExportAndNoKeyframes() async throws {
         let folder = try Self.clipFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        try Data("{\"schema\":\"lucid.annotations\",\"version\":99}".utf8).write(to: folder.appending(path: RecordingAnnotations.fileName))
+        try Data("{\"schema\":\"lucid.annotations\",\"version\":99}".utf8).write(
+            to: folder.appending(path: RecordingAnnotations.fileName))
         await #expect(throws: RecordingExporter.Failure.self) { try await RecordingExporter.export(folder: folder) }
         #expect(!FileManager.default.fileExists(atPath: folder.appending(path: RecordingExporter.exportFile).path))
         #expect(!FileManager.default.fileExists(atPath: folder.appending(path: RecordingExporter.partialFile).path))
 
-        let manifest = try await RecordingPackager.package(.init(
-            folder: folder, createdAt: Date(timeIntervalSince1970: 1_798_761_600), target: .init(kind: .display, name: "Clip"),
-            options: .init(size: Self.size, frameRate: 30, systemAudio: false, microphone: false), stoppedEarly: nil))
+        let manifest = try await RecordingPackager.package(
+            .init(
+                folder: folder, createdAt: Date(timeIntervalSince1970: 1_798_761_600),
+                target: .init(kind: .display, name: "Clip"),
+                options: .init(size: Self.size, frameRate: 30, systemAudio: false, microphone: false), stoppedEarly: nil
+            ))
         #expect(manifest.keyframes == nil)
-        #expect(manifest.missing.contains { $0.hasPrefix("\(RecordingPackager.keyframesFile): Lucid cannot read this recording's marks") })
+        #expect(
+            manifest.missing.contains {
+                $0.hasPrefix("\(RecordingPackager.keyframesFile): Lucid cannot read this recording's marks")
+            })
         #expect(!FileManager.default.fileExists(atPath: folder.appending(path: RecordingPackager.keyframesFile).path))
     }
 
@@ -129,16 +156,19 @@ import Testing
         let folder = FileManager.default.temporaryDirectory.appending(path: "LucidRedaction-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let writer = try AVAssetWriter(outputURL: folder.appending(path: RecordingPackager.videoFile), fileType: .mp4)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height,
-        ])
+        let input = AVAssetWriterInput(
+            mediaType: .video,
+            outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size.width, AVVideoHeightKey: size.height,
+            ])
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
         writer.add(input)
         #expect(writer.startWriting())
         writer.startSession(atSourceTime: .zero)
         for time in frameTimes {
             while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-            #expect(adaptor.append(try whiteFrame(), withPresentationTime: CMTime(seconds: time, preferredTimescale: 600)))
+            #expect(
+                adaptor.append(try whiteFrame(), withPresentationTime: CMTime(seconds: time, preferredTimescale: 600)))
         }
         input.markAsFinished()
         writer.endSession(atSourceTime: CMTime(seconds: clipEnd, preferredTimescale: 600))
@@ -164,14 +194,18 @@ import Testing
         let asset = AVURLAsset(url: url)
         let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
         let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-        ])
+        let output = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ])
         reader.add(output)
         reader.startReading()
         var frames: [(Double, PixelBuffer)] = []
         while let sample = output.copyNextSampleBuffer() {
-            guard let buffer = sample.imageBuffer, let image = RecordingExporter.cgImage(buffer), let pixels = PixelBuffer(image) else { continue }
+            guard let buffer = sample.imageBuffer, let image = RecordingExporter.cgImage(buffer),
+                let pixels = PixelBuffer(image)
+            else { continue }
             frames.append((sample.presentationTimeStamp.seconds, pixels))
         }
         #expect(reader.status == .completed)

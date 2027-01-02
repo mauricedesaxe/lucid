@@ -9,7 +9,8 @@ public enum StillText {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
         let lines = try await request.perform(on: image.image)
-        return lines
+        return
+            lines
             .sorted { $0.boundingBox.cgRect.maxY > $1.boundingBox.cgRect.maxY }
             .compactMap { $0.topCandidates(1).first?.string }
     }
