@@ -3,6 +3,8 @@ import { serveOwner } from "./owner";
 import { notFoundPage } from "./pages";
 import { notFoundInit, serveShare } from "./share";
 
+export { ProcessingWorkflow } from "./processing/workflow";
+
 export default {
   async fetch(request, env): Promise<Response> {
     const { pathname } = new URL(request.url);

@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { type OwnerRequest, type Route, findCapture, notFoundBody, notFoundInit, revisionNumber } from "./api";
+import { type OwnerRequest, type Route, findCapture, notFoundBody, notFoundInit, readBody, revisionNumber } from "./api";
 import { Status, apiInit } from "./http";
+import { processCompleted } from "./processing/routes";
+import { keyframeSheet } from "./processing/results";
 import { revisionFile, staleBefore } from "./uploads";
 
 // A revision's uploaded files, and completing the revision once they are all in R2.
@@ -8,6 +10,9 @@ import { revisionFile, staleBefore } from "./uploads";
 type RevisionRef = { captureId: string; revision: number };
 
 const completeRevisionPath = /^\/api\/captures\/([^/]+)\/revisions\/([^/]+)\/complete$/;
+
+// The keyframe sheet's layout is optional; with it, image descriptions carry each keyframe's time.
+const completeBody = z.strictObject({ keyframes: keyframeSheet.optional() });
 
 const fileRow = z.object({
   revision: z.number().int(),
@@ -50,11 +55,14 @@ async function renditionOf(env: Cloudflare.Env, { captureId, revision }: Revisio
 }
 
 // Makes the uploaded revision one the owner can approve and share: its rendition becomes the
-// revision's video. Refused while any of its files is still uploading.
-async function completeRevision({ env, params: [captureId = "", rawRevision = ""] }: OwnerRequest): Promise<Response> {
+// revision's video, and its processing starts (Route A). Refused while any of its files is still
+// uploading.
+async function completeRevision({ request, env, params: [captureId = "", rawRevision = ""] }: OwnerRequest): Promise<Response> {
   const capture = await findCapture(env, captureId);
   const revision = revisionNumber.safeParse(rawRevision);
   if (!capture || !revision.success) return Response.json(notFoundBody, notFoundInit);
+  const body = await readBody(request, completeBody);
+  if (body instanceof Response) return body;
   const rendition = await renditionOf(env, { captureId, revision: revision.data });
   if (rendition instanceof Response) return rendition;
   const now = new Date().toISOString();
@@ -68,7 +76,9 @@ async function completeRevision({ env, params: [captureId = "", rawRevision = ""
   const files = (await revisionFilesOf(env, captureId))
     .filter((f) => f.revision === revision.data)
     .map((f) => ({ file: f.file, objectKey: f.object_key, contentType: f.content_type, size: f.size }));
-  return Response.json({ captureId, number: revision.data, createdAt: now, files }, apiInit(Status.created));
+  const job = await processCompleted(env, { captureId, revision: revision.data }, body.keyframes);
+  const processing = { state: job.state, reason: job.reason };
+  return Response.json({ captureId, number: revision.data, createdAt: now, files, processing }, apiInit(Status.created));
 }
 
 export const revisionRoutes: Route[] = [{ method: "POST", path: completeRevisionPath, handle: completeRevision }];

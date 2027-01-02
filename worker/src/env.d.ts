@@ -10,5 +10,10 @@ declare namespace Cloudflare {
     R2_ACCOUNT_ID?: string;
     R2_ACCESS_KEY_ID?: string;
     R2_SECRET_ACCESS_KEY?: string;
+    // Route A: one Workflow instance per completed revision.
+    PROCESSING: Workflow<import("./processing/jobs").RunParams>;
+    // Base64 of 32 random bytes, set as a Worker secret: the AES-GCM key that seals the model
+    // endpoint's API key in D1. Unset refuses processing setup.
+    PROCESSING_SEAL_KEY?: string;
   }
 }

@@ -16,7 +16,7 @@ jobs:
   deploy-production:
     if: github.actor == 'mauricedesaxe' && github.triggering_actor == 'mauricedesaxe' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository
     runs-on: [self-hosted, linux, lucid-linux]
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: worker

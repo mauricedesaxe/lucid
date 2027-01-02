@@ -3,6 +3,8 @@ import { type OwnerRequest, type Route, findCapture, notFoundBody, notFoundInit,
 import { grantRow, revisionRow } from "./db";
 import { Status, apiHeaders, apiInit } from "./http";
 import { TokenBytes, randomToken, recordId, secretToken, sha256Hex } from "./tokens";
+import { jobsOf } from "./processing/jobs";
+import { processingRoutes } from "./processing/routes";
 import { revisionFilesOf, revisionRoutes } from "./revisions";
 import { uploadRoutes } from "./uploads";
 
@@ -41,6 +43,7 @@ const routes: Route[] = [
   { method: "GET", path: capturePath, handle: showCapture },
   ...uploadRoutes,
   ...revisionRoutes,
+  ...processingRoutes,
   { method: "POST", path: approvePath, handle: approveRevision },
   { method: "POST", path: grantsPath, handle: createGrant },
   { method: "POST", path: revokePath, handle: revokeGrant },
@@ -96,6 +99,7 @@ async function showCapture({ env, params: [id = ""] }: OwnerRequest): Promise<Re
   const shownRevisions = z.array(revisionRow).parse(revisions?.results ?? []);
   const shownGrants = z.array(grantRow).parse(grants?.results ?? []);
   const files = await revisionFilesOf(env, id);
+  const jobs = await jobsOf(env, id);
   const filesOf = (revision: number) =>
     files.filter((f) => f.revision === revision).map((f) => ({ file: f.file, objectKey: f.object_key, contentType: f.content_type, size: f.size }));
   const completed = new Set(shownRevisions.map((r) => r.number));
@@ -112,6 +116,7 @@ async function showCapture({ env, params: [id = ""] }: OwnerRequest): Promise<Re
         size: r.size,
         createdAt: r.created_at,
         files: filesOf(r.number),
+        processing: jobs.get(r.number) ?? null,
       })),
       // Files already uploaded for revisions not yet completed.
       uploading: [...new Set(files.map((f) => f.revision))]
