@@ -97,55 +97,6 @@ import Testing
         return try #require(buffer)
     }
 
-    /// The reader's edge frame has no IOSurface, which the writer cannot encode; where a tick of the video clock starts
-    /// between it and the next frame it is written, so it is copied into a frame from the writer's pool first, with
-    /// its pixels and colour tags.
-    @Test func aFrameWithoutAnIOSurfaceIsCopiedIntoOneWithIt() throws {
-        let (width, height) = (16, 8)
-        var made: CVPixelBuffer?
-        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &made)
-        let frame = try #require(made)
-        #expect(CVPixelBufferGetIOSurface(frame) == nil)
-        CVPixelBufferLockBaseAddress(frame, [])
-        let rows = try #require(CVPixelBufferGetBaseAddress(frame)), stride = CVPixelBufferGetBytesPerRow(frame)
-        for y in 0..<height {
-            for x in 0..<width {
-                let pixel = rows.advanced(by: y * stride + x * 4).assumingMemoryBound(to: UInt8.self)
-                (pixel[0], pixel[1], pixel[2], pixel[3]) = (UInt8(x * 15), UInt8(y * 30), 200, 255)
-            }
-        }
-        CVPixelBufferUnlockBaseAddress(frame, [])
-        CVBufferSetAttachment(
-            frame, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
-        var pool: CVPixelBufferPool?
-        CVPixelBufferPoolCreate(
-            nil, nil,
-            [
-                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey: width,
-                kCVPixelBufferHeightKey: height, kCVPixelBufferIOSurfacePropertiesKey: [String: Any](),
-            ] as CFDictionary, &pool)
-
-        let writerPool = try #require(pool)
-        let copy = try RecordingExporter.encodable(frame, pool: writerPool)
-        #expect(CVPixelBufferGetIOSurface(copy) != nil)
-        let tag = CVBufferCopyAttachment(copy, kCVImageBufferColorPrimariesKey, nil) as? String
-        #expect(tag == kCVImageBufferColorPrimaries_ITU_R_709_2 as String)
-        CVPixelBufferLockBaseAddress(frame, .readOnly)
-        CVPixelBufferLockBaseAddress(copy, .readOnly)
-        defer {
-            CVPixelBufferUnlockBaseAddress(copy, .readOnly)
-            CVPixelBufferUnlockBaseAddress(frame, .readOnly)
-        }
-        for y in 0..<height {
-            let original = Data(bytes: rows.advanced(by: y * stride), count: width * 4)
-            let copied = Data(
-                bytes: try #require(CVPixelBufferGetBaseAddress(copy)).advanced(
-                    by: y * CVPixelBufferGetBytesPerRow(copy)),
-                count: width * 4)
-            #expect(copied == original, "row \(y)")
-        }
-    }
-
     /// A folder holding the clip with a section sped up 1.5 times from 4.2 to 9 s, and the export's length.
     static func spedUpFolder() async throws -> (URL, Double) {
         let folder = FileManager.default.temporaryDirectory.appending(path: "LucidSpedUp-\(UUID().uuidString)")
@@ -163,24 +114,29 @@ import Testing
     final class StallingSound: @unchecked Sendable {
         private let lock = NSLock()
         private var readers: [ObjectIdentifier] = []
+        private var holding = false
         private let held = DispatchSemaphore(value: 0)
         let stalls: Int
 
         init(stalls: Int) { self.stalls = stalls }
 
-        func read(_ output: AVAssetReaderTrackOutput) -> CMSampleBuffer? {
+        func read(_ output: AVAssetReaderOutput) -> CMSampleBuffer? {
             let index = lock.withLock {
                 let id = ObjectIdentifier(output)
                 if !readers.contains(id) { readers.append(id) }
                 return readers.firstIndex(of: id) ?? 0
             }
             guard index < stalls else { return output.copyNextSampleBuffer() }
+            lock.withLock { holding = true }
             held.wait()
             held.signal()
             return nil
         }
 
         func release() { held.signal() }
+
+        /// Whether a read is held now.
+        var isHolding: Bool { lock.withLock { holding } }
     }
 
     /// An export whose sound read never returns stopped nowhere and the studio waited for it forever; it now ends
@@ -197,7 +153,35 @@ import Testing
                 folder: folder, progress: { _ in }, stallLimit: .seconds(2), readSound: sound.read)
         }
         let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-        #expect(!left.contains(RecordingExporter.exportFile) && !left.contains(RecordingExporter.partialFile))
+        #expect(!left.contains(RecordingExporter.exportFolder) && !left.contains(RecordingExporter.partialFolder))
+    }
+
+    /// Cancelling an export while its sound read is stuck ends it within seconds and leaves no export behind; it
+    /// waited on the stuck read forever. The held read is let go after 8 s, so a broken export fails the check on
+    /// time instead of hanging the suite.
+    @Test func cancellingWhileTheSoundIsStuckEndsTheExport() async throws {
+        let (folder, _) = try await Self.spedUpFolder()
+        let sound = StallingSound(stalls: 1)
+        defer {
+            sound.release()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let export = Task {
+            try await RecordingExporter.export(
+                folder: folder, progress: { _ in }, stallLimit: .seconds(50), readSound: sound.read)
+        }
+        while !sound.isHolding { try await Task.sleep(for: .milliseconds(20)) }
+        let letGo = Task {
+            try await Task.sleep(for: .seconds(8))
+            sound.release()
+        }
+        let cancelled = ContinuousClock.now
+        export.cancel()
+        await #expect(throws: CancellationError.self) { try await export.value }
+        #expect(ContinuousClock.now - cancelled < .seconds(3))
+        letGo.cancel()
+        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        #expect(!left.contains(RecordingExporter.exportFolder) && !left.contains(RecordingExporter.partialFolder))
     }
 
     /// An export whose first try stalls finishes on its second, with its sound. Its limit leaves the healthy
@@ -217,8 +201,7 @@ import Testing
 
     /// A section sped up 1.5 times from 4.2 to 9 s ends on a recorded frame, and the reader hands that frame out a
     /// microsecond before the section's end without an IOSurface. The writer could not encode it, failed, and refused
-    /// the next sound sample, so the export stopped with "a sound sample was refused". That frame shares the next frame's
-    /// tick and is left out; `encodable` copies it where a tick starts between the two.
+    /// the next sound sample, so the export stopped with "a sound sample was refused".
     @Test func aSpedUpSectionEndingOnARecordedFrameExportsWithItsSound() async throws {
         let (folder, length) = try await Self.spedUpFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -229,10 +212,9 @@ import Testing
         #expect(abs(try await sound.load(.timeRange).end.seconds - length) < 0.05)
     }
 
-    /// A pointer moving through a section sped up twice from 4 to 12 s: the export draws a copy of the held frame
-    /// every 1/30 s, and some recorded frames play a fraction of a nanosecond after such a copy. Both fell on one
-    /// tick of the export's clock, and the writer then sometimes failed with -16364, reported as "a sound sample was
-    /// refused" or "a frame was refused". Each written frame now has its own tick.
+    /// A pointer moving through a section sped up twice from 4 to 12 s exports with no two frames at one time: every
+    /// frame sits on the export's fixed grid of one frame per 1/rate s. Two frames at one time made the writer fail
+    /// now and then with -16364, reported as "a sound sample was refused" or "a frame was refused".
     @Test func aPointerMovingThroughASpedUpSectionWritesEachFrameOnItsOwnTick() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "LucidSpedUp-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

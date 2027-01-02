@@ -134,8 +134,8 @@ import Testing
 
         let export = try await RecordingExporter.export(folder: folder)
         let frames = try await RecordingRedactionOCRTests.frames(of: export)
-        // The zoom eases in from 0:16.2 to 0:16.8, 2.2 s to 2.8 s into the export: a frame every 30th of a second
-        // there, and none added where nothing moves, so the 6 s take fewer than 180.
+        // The zoom eases in from 0:16.2 to 0:16.8, 2.2 s to 2.8 s into the export, on the export's grid of a frame
+        // every 60th of a second, the recording's frame rate.
         let easing = frames.map(\.time).filter { (2.2...2.8).contains($0) }
         #expect(easing.count >= 17, "\(easing.count) frames while the zoom eases in")
         #expect(zip(easing, easing.dropFirst()).allSatisfy { $1 - $0 <= 1.0 / 30 + 0.002 })
@@ -143,7 +143,7 @@ import Testing
         let pointing = frames.map(\.time).filter { (0.5...2.0).contains($0) }
         #expect(pointing.count >= 44, "\(pointing.count) frames while only the pointer moves")
         #expect(zip(pointing, pointing.dropFirst()).allSatisfy { $1 - $0 <= 1.0 / 30 + 0.002 })
-        #expect(frames.count < 6 * 30, "\(frames.count) frames for 6 s with still stretches")
+        #expect(frames.count == 6 * 60, "\(frames.count) frames for 6 s")
         let studio = StudioFrames(edit: edit, track: try Self.track(), duration: Self.duration)
         for frame in frames {
             let time = 14 + frame.time

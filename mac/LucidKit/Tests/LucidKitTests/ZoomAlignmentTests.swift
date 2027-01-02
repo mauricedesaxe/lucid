@@ -98,6 +98,31 @@ import Testing
         return edit
     }
 
+    /// The centre of the magenta drawn in `image` near `around`, each pixel weighed by how much of it is magenta over
+    /// the grey picture, so a ring a few pixels wide counts its antialiased edges too.
+    static func magentaCentre(in image: CGImage, around: CGPoint, reach: Double) throws -> CGPoint? {
+        let lowX = max(0, Int(around.x - reach)), highX = min(image.width, Int(around.x + reach))
+        let lowY = max(0, Int(around.y - reach)), highY = min(image.height, Int(around.y + reach))
+        guard highX > lowX, highY > lowY,
+            let part = image.cropping(to: CGRect(x: lowX, y: lowY, width: highX - lowX, height: highY - lowY))
+        else { return nil }
+        let pixels = try #require(PixelBuffer(part))
+        var sumX = 0.0, sumY = 0.0, total = 0.0
+        pixels.bytes.withUnsafeBufferPointer { bytes in
+            for y in 0..<pixels.height {
+                for x in 0..<pixels.width {
+                    let i = (y * pixels.width + x) * 4
+                    let weight = max(0, Double(min(bytes[i], bytes[i + 2])) - Double(bytes[i + 1])) / 255
+                    guard weight > 0.05 else { continue }
+                    sumX += (Double(lowX + x) + 0.5) * weight
+                    sumY += (Double(lowY + y) + 0.5) * weight
+                    total += weight
+                }
+            }
+        }
+        return total > 0 ? CGPoint(x: sumX / total, y: sumY / total) : nil
+    }
+
     /// The centre of the pixels near `around` that are `color`, or nil when there are none.
     static func centre(
         of color: (r: UInt8, g: UInt8, b: UInt8), in image: CGImage, around: CGPoint, reach: Double
@@ -214,5 +239,88 @@ import Testing
             "Zoom alignment: \(Self.cases) cases, seed \(String(Self.seed, radix: 16)), \(shownCases) with the mark shown, worst miss \(worst) px"
         )
         #expect(shownCases >= Self.cases / 2, "enough cases show the mark to measure it")
+    }
+
+    /// A random video frame and camera layout: maybe a background with random padding, corners and shape, maybe a
+    /// camera as a bubble or a side panel of random size and corner, at a random export size.
+    static func canvas(_ random: inout Generator) -> StudioCanvas {
+        let style =
+            random.chance(0.7)
+            ? FrameStyle(
+                background: FrameStyle.backgrounds[Int(random.next() % UInt64(FrameStyle.backgrounds.count))],
+                padding: random.between(0, FrameStyle.paddings.upperBound), cornerRadius: random.between(0, 40),
+                shadow: random.unit(), aspect: FrameStyle.aspects[Int(random.next() % 4)]) : nil
+        let camera =
+            random.chance(0.7)
+            ? CameraLayout(
+                placement: random.chance(0.5) ? .bubble : .side,
+                shape: CameraLayout.Shape.allCases[Int(random.next() % 3)],
+                size: random.between(CameraLayout.sizes.lowerBound, CameraLayout.sizes.upperBound),
+                corner: CameraLayout.Corner.allCases[Int(random.next() % 4)]) : nil
+        let resolutions: [ExportSettings.Resolution] = [.recording, .hd1080, .qhd1440, .uhd4K]
+        return StudioCanvas(
+            picture: PixelSize(width: 1800, height: 1232), style: style, camera: camera,
+            resolution: resolutions[Int(random.next() % 4)])
+    }
+
+    /// Formal verification, property test. Rule: on any canvas (background, padding, corners, shape, a camera bubble
+    /// or side panel, any export size up to 4K), a mark's centre is within 1 output pixel of the picture content it
+    /// was placed on, at every zoom and crop. Each case varies the canvas, the edit and the moment as the zoom test
+    /// does, and measures the painted target and the drawn mark on frames the export's scene draws.
+    @Test func everyMarkStaysOnItsTargetOnAnyCanvas() async throws {
+        let frame = try await Self.fixtureFrame()
+        var random = Generator(state: Self.seed ^ 0xCA_4E5A)
+        var worst = 0.0
+        for index in 0..<60 {
+            let canvas = Self.canvas(&random)
+            let edit = Self.edit(&random)
+            let map = StudioTimeMap(edit: edit, duration: Self.duration)
+            let framing = StudioFraming(edit: edit, follow: nil)
+            let frames = StudioFrames(framing: framing, cursor: nil)
+            let outputTime = random.between(0, map.outputDuration * 0.999)
+            let time = map.source(at: outputTime)
+            let shown = framing.visible(at: time)
+            let width = Double(frame.width), height = Double(frame.height)
+            let target = NormalizedPoint(
+                x: ((shown.x + random.between(0.25, 0.75) * shown.width) * width).rounded(.down) / width + 0.5 / width,
+                y: ((shown.y + random.between(0.25, 0.75) * shown.height) * height).rounded(.down) / height + 0.5
+                    / height)
+            let side = 2 * max(3, (0.012 * shown.width * width).rounded()) + 1
+            let radius = 0.04 * shown.width
+            let ring = TimedMark(
+                mark: StillMark(
+                    shape: .circle(
+                        NormalizedRect(
+                            x: target.x - radius, y: target.y - radius * width / height, width: radius * 2,
+                            height: radius * 2 * width / height)),
+                    color: Self.markColor, lineWidth: 0.003),
+                start: 0)
+            let marks = map.mapped(
+                RecordingAnnotations(
+                    video: AnnotatedVideo(name: "recording.mp4", width: 1800, height: 1232), marks: [ring]))
+            let scene = { (marks: RecordingAnnotations?) in
+                StudioScene(
+                    map: map, marks: marks, frames: frames, canvas: canvas, camera: nil, wallpaper: nil, frameRate: nil)
+            }
+            let inPicture = framing.output(
+                target, at: time, width: canvas.picture.width, height: canvas.picture.height)
+            let expected = CGPoint(x: canvas.picture.minX + inPicture.x, y: canvas.picture.minY + inPicture.y)
+            let withTarget = try #require(
+                scene(nil).render(screen: try Self.painted(frame, at: target, side: side), camera: nil, at: outputTime))
+            let withMark = try #require(scene(marks).render(screen: frame, camera: nil, at: outputTime))
+            let reach = canvas.picture.width * 0.07
+            guard
+                let content = try Self.centre(
+                    of: Self.targetColor, in: withTarget.image, around: expected, reach: reach),
+                let drawn = try Self.magentaCentre(in: withMark.image, around: expected, reach: reach)
+            else {
+                Issue.record("case \(index): the target or the mark is not near \(expected) on \(canvas.size)")
+                continue
+            }
+            let miss = hypot(drawn.x - content.x, drawn.y - content.y)
+            worst = max(worst, miss)
+            #expect(miss <= 1, "case \(index): the mark is \(miss) px from its target on \(canvas)")
+        }
+        print("Canvas alignment: 60 cases, seed \(String(Self.seed ^ 0xCA_4E5A, radix: 16)), worst miss \(worst) px")
     }
 }

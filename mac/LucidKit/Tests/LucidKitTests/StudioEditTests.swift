@@ -82,8 +82,13 @@ import Testing
         #expect(abs(try await sound.load(.timeRange).end.seconds - 33) < 0.05)
 
         let frames = try await RecordingRedactionOCRTests.frames(of: export)
-        #expect(frames.map(\.time) == [0, 8, 23, 28], "a frame for each moment a mark starts or ends")
+        // A frame every 60th of a second, the recording's frame rate; each is checked on both sides of every mark's
+        // start and end, and every half second between.
+        #expect(frames.count == 33 * 60)
         for (index, frame) in frames.enumerated() {
+            #expect(abs(frame.time - Double(index) / 60) < 0.0005, "frame \(index) at \(frame.time) s")
+            let nearEdge = [8.0, 23, 28].contains { abs(frame.time - $0) < 2.5 / 60 }
+            guard nearEdge || index % 30 == 0 else { continue }
             let until = index + 1 < frames.count ? frames[index + 1].time : 33
             let masked = frame.time < 23 && until > 8
             let inked = frame.time < 28 && until > 8

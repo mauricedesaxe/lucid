@@ -23,28 +23,6 @@ public struct StudioFrames: Sendable {
         self.cursor = cursor
     }
 
-    /// True when the output moves between the recording's own frames, as a zoom easing or a drawn pointer does, so
-    /// a frame held on screen must be drawn again as it moves.
-    public var moves: Bool { !framing.zooms.isEmpty || cursor != nil }
-
-    /// True when the frame at recording time `later` looks different from the one at `earlier` in an output `width`
-    /// by `height` pixels: the picture moved or scaled, or the pointer moved, by half a pixel or more, or a click ring
-    /// shows at either time.
-    public func differ(_ earlier: Double, _ later: Double, width: Double, height: Double) -> Bool {
-        if cursor?.press(at: earlier) != nil || cursor?.press(at: later) != nil { return true }
-        var points = [NormalizedPoint(x: 0, y: 0), NormalizedPoint(x: 1, y: 1)]
-        if let path = cursor?.path {
-            points.append(path.position(at: earlier))
-        }
-        for (index, point) in points.enumerated() {
-            let other = index == 2 ? cursor?.path.position(at: later) ?? point : point
-            let a = framing.output(point, at: earlier, width: width, height: height)
-            let b = framing.output(other, at: later, width: width, height: height)
-            if abs(a.x - b.x) >= 0.5 || abs(a.y - b.y) >= 0.5 { return true }
-        }
-        return false
-    }
-
     /// True when a frame is the recorded picture with its marks and nothing else.
     public var isPlain: Bool { framing.showsWholePicture && cursor == nil }
 }
@@ -77,33 +55,50 @@ public enum StudioFrameRenderer {
                 data: nil, width: size.width, height: size.height, bitsPerComponent: 8, bytesPerRow: 0,
                 space: StillRenderer.colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { return nil }
-        let width = Double(size.width), height = Double(size.height)
-        let shown = frames.framing.visible(at: time)
-        context.interpolationQuality = .high
         context.setFillColor(CGColor(gray: 0, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        // The whole picture drawn so that the part shown fills the output; the context's y runs up here.
+        context.fill(CGRect(x: 0, y: 0, width: size.width, height: size.height))
+        drawPicture(
+            image, at: time, marks: marks, frames: frames, in: context,
+            rect: CGRect(x: 0, y: 0, width: size.width, height: size.height))
+        return context.makeImage()
+    }
+
+    /// Draws the part of the recorded picture `image` the framing shows at recording time `time` so that it fills
+    /// `rect`, in output pixels with y down, then `marks` and the pointer over it, moved and scaled with it. The
+    /// context draws in output pixels with y up, as a fresh bitmap context does.
+    static func drawPicture(
+        _ image: CGImage, at time: Double, marks: [StillMark], frames: StudioFrames, in context: CGContext,
+        rect: CGRect
+    ) {
+        let canvasHeight = Double(context.height)
+        let width = rect.width, height = rect.height
+        let shown = frames.framing.visible(at: time)
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.interpolationQuality = .high
+        let bottom = canvasHeight - rect.maxY
+        context.clip(to: CGRect(x: rect.minX, y: bottom, width: width, height: height))
+        // The whole picture drawn so that the part shown fills the rectangle; the context's y runs up here.
         context.draw(
             image,
             in: CGRect(
-                x: -shown.x / shown.width * width, y: -(1 - shown.maxY) / shown.height * height,
+                x: rect.minX - shown.x / shown.width * width, y: bottom - (1 - shown.maxY) / shown.height * height,
                 width: width / shown.width, height: height / shown.height))
         // From here on, y runs down and one unit is one pixel of the recorded picture, as marks are drawn.
         let pictureSize = PixelSize(width: image.width, height: image.height)
-        context.translateBy(x: 0, y: height)
+        context.translateBy(x: 0, y: canvasHeight)
         context.scaleBy(x: 1, y: -1)
         context.concatenate(
             CGAffineTransform(
                 a: width / (shown.width * Double(image.width)), b: 0, c: 0,
-                d: height / (shown.height * Double(image.height)), tx: -shown.x / shown.width * width,
-                ty: -shown.y / shown.height * height))
+                d: height / (shown.height * Double(image.height)), tx: rect.minX - shown.x / shown.width * width,
+                ty: rect.minY - shown.y / shown.height * height))
         for mark in marks {
             StillMarkRenderer.draw(mark, in: context, size: pictureSize)
         }
         if let cursor = frames.cursor {
             drawPointer(cursor, at: time, in: context, picture: pictureSize)
         }
-        return context.makeImage()
     }
 
     /// The pointer's outline in screen points, its tip at the origin and y down, as macOS draws its arrow.

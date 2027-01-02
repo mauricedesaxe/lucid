@@ -41,6 +41,11 @@ public final class RecordingEditorModel {
     public var selection: TimeSpan?
     public var maskStyle = MaskStyle.solid
     public private(set) var exportProgress: Double?
+    /// How big the export is and its frame rate, kept for the next recording.
+    public var exportSettings = ExportSettings(resolution: .hd1080, frameRate: 60) {
+        didSet { Self.saveExportSettings(exportSettings) }
+    }
+    @ObservationIgnored private var exportTask: Task<Void, Never>?
     public private(set) var exported: URL?
     public internal(set) var message: String?
     /// Set while the last change to the marks could not be saved.
@@ -69,6 +74,7 @@ public final class RecordingEditorModel {
         self.cursorTrack = cursorTrack
         cursorPaths = cursorTrack.map { CursorPaths(track: $0, duration: recording.manifest.duration) }
         frames = StudioFrames(edit: .none, track: nil, duration: recording.manifest.duration)
+        exportSettings = Self.savedExportSettings()
         let export = recording.folder.appending(path: RecordingExporter.exportFile)
         exported = FileManager.default.fileExists(atPath: export.path) ? export : nil
         load()
@@ -163,17 +169,30 @@ public final class RecordingEditorModel {
         if isPlaying, player.rate == 0 { isPlaying = false }
     }
 
-    /// Plays the current edit with the marks burned in, at the recording moment `source` or the next one kept.
+    /// The camera's layout in the current edit; nil when the recording has no camera beside the screen.
+    public var cameraLayout: CameraLayout? {
+        recording.manifest.camera == nil || isCameraOnly ? nil : edit.camera ?? .standard
+    }
+
+    /// Where the picture and the camera sit in the player, at 1080p.
+    public var previewCanvas: StudioCanvas {
+        StudioCanvas(
+            picture: PixelSize(width: recording.manifest.video.width, height: recording.manifest.video.height),
+            style: edit.frame, camera: cameraLayout, resolution: .hd1080)
+    }
+
+    /// Plays the current edit as the export draws it, at the recording moment `source` or the next one kept.
     private func rebuildPlayer(keeping source: Double) {
         itemTask?.cancel()
         let map = map
         let output = nextOutput(atOrAfter: source)
-        let marks = annotations.map(map.mapped)
+        let scene = StudioScene(
+            map: map, marks: annotations.map(map.mapped), frames: frames, canvas: previewCanvas, camera: cameraLayout,
+            wallpaper: edit.frame?.background == .wallpaper ? Self.wallpaper : nil, frameRate: nil)
         let url = recording.video
-        let frames = frames.isPlain ? nil : frames
+        let camera = isCameraOnly ? nil : cameraFile
         itemTask = Task {
-            guard let parts = try? await Self.playback(of: url, map: map, marks: marks, frames: frames),
-                !Task.isCancelled
+            guard let parts = try? await Self.playback(of: url, camera: camera, scene: scene), !Task.isCancelled
             else {
                 return
             }
@@ -185,38 +204,39 @@ public final class RecordingEditorModel {
         }
     }
 
+    /// The desktop wallpaper, read once, for the wallpaper background.
+    static let wallpaper: CGImage? = StillEditorModel.currentWallpaper()
+
     /// What a player item of the edit needs: the composition, built once and not changed after.
     struct Playback: @unchecked Sendable {
         let composition: AVComposition
         let video: AVVideoComposition
     }
 
-    /// The edit of the recording at `url`, with the marks shown at each output time burned into the picture, framed
-    /// and with the pointer drawn as `frames` says, as the export does.
+    /// The edit of the recording at `url`, with the camera at `camera` beside it, drawn through `scene` at 30 frames
+    /// a second, as the export draws it.
+    nonisolated static func playback(of url: URL, camera: URL?, scene: StudioScene) async throws -> Playback {
+        let rendition = try await StudioRendition.make(
+            screen: AVURLAsset(url: url), camera: camera.map { AVURLAsset(url: $0) }, scene: scene, frameRate: 30)
+        return Playback(composition: rendition.composition, video: rendition.video)
+    }
+
+    /// The edit of the recording at `url` alone, at its own size, with the marks shown at each output time burned
+    /// into the picture, framed and with the pointer drawn as `frames` says.
     nonisolated static func playback(
-        of url: URL, map: StudioTimeMap, marks: RecordingAnnotations?, frames: StudioFrames?
+        of url: URL, map: StudioTimeMap, marks: RecordingAnnotations?, frames: StudioFrames
     ) async throws -> Playback {
-        let composition = try await StudioComposition.make(from: AVURLAsset(url: url), map: map)
-        let context = CIContext()
-        let video = try await AVMutableVideoComposition.videoComposition(with: composition) { request in
-            let time = request.compositionTime.seconds
-            let shown = marks?.marks(from: time, to: time) ?? []
-            let source = request.sourceImage
-            guard !shown.isEmpty || frames != nil, let image = context.createCGImage(source, from: source.extent)
-            else { return request.finish(with: source, context: nil) }
-            let drawn =
-                if let frames {
-                    StudioFrameRenderer.render(
-                        image, at: map.source(at: time), marks: shown, frames: frames,
-                        size: PixelSize(width: image.width, height: image.height))
-                } else {
-                    StillMarkRenderer.burn(shown, into: image)
-                }
-            guard let drawn else { return request.finish(with: source, context: nil) }
-            request.finish(with: CIImage(cgImage: drawn.image), context: nil)
+        guard let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first else {
+            throw RecordingExporter.Failure.noVideo
         }
-        video.frameDuration = CMTime(value: 1, timescale: 30)
-        return Playback(composition: composition, video: video)
+        let size = try await track.load(.naturalSize)
+        let canvas = StudioCanvas(
+            picture: PixelSize(width: Int(size.width), height: Int(size.height)), style: nil, camera: nil,
+            resolution: .recording)
+        return try await playback(
+            of: url, camera: nil,
+            scene: StudioScene(
+                map: map, marks: marks, frames: frames, canvas: canvas, camera: nil, wallpaper: nil, frameRate: nil))
     }
 
     // MARK: Edits
@@ -384,23 +404,43 @@ public final class RecordingEditorModel {
         }
     }
 
+    /// Exports the current edit in the background as `exportSettings` say, returning when it ends; `cancelExport`
+    /// stops it.
     public func export() async {
         guard canExport else { return }
         player.pause()
         isPlaying = false
         exportProgress = 0
         message = nil
-        do {
-            let url = try await RecordingExporter.export(folder: recording.folder) { share in
-                Task { @MainActor [weak self] in
-                    if self?.exportProgress != nil { self?.exportProgress = share }
+        let folder = recording.folder
+        let settings = exportSettings
+        let wallpaper = edit.frame?.background == .wallpaper ? Self.wallpaper : nil
+        let task = Task {
+            do {
+                let url = try await RecordingExporter.export(folder: folder, settings: settings, wallpaper: wallpaper) {
+                    share in
+                    Task { @MainActor [weak self] in
+                        if self?.exportProgress != nil { self?.exportProgress = share }
+                    }
                 }
+                exported = url
+            } catch is CancellationError {
+                message = "Export cancelled; nothing was written."
+            } catch {
+                message =
+                    Task.isCancelled
+                    ? "Export cancelled; nothing was written." : RecordingController.message(for: error)
             }
-            exported = url
-        } catch {
-            message = RecordingController.message(for: error)
+            exportProgress = nil
         }
-        exportProgress = nil
+        exportTask = task
+        await task.value
+        exportTask = nil
+    }
+
+    /// Stops the export running now; it leaves no export folder.
+    public func cancelExport() {
+        exportTask?.cancel()
     }
 
     /// Seconds as `m:ss.cc`, as the timeline shows them.
@@ -411,6 +451,22 @@ public final class RecordingEditorModel {
 
     static func rateText(_ rate: Double) -> String {
         rate == rate.rounded() ? "\(Int(rate))×" : String(format: "%.1f×", rate)
+    }
+}
+
+extension RecordingEditorModel {
+    private static let resolutionKey = "studioExportResolution"
+    private static let frameRateKey = "studioExportFrameRate"
+
+    static func savedExportSettings(defaults: UserDefaults = .standard) -> ExportSettings {
+        let resolution = defaults.string(forKey: resolutionKey).flatMap(ExportSettings.Resolution.init) ?? .hd1080
+        let rate = defaults.integer(forKey: frameRateKey)
+        return ExportSettings(resolution: resolution, frameRate: ExportSettings.frameRates.contains(rate) ? rate : 60)
+    }
+
+    static func saveExportSettings(_ settings: ExportSettings, defaults: UserDefaults = .standard) {
+        defaults.set(settings.resolution.rawValue, forKey: resolutionKey)
+        defaults.set(settings.frameRate ?? 60, forKey: frameRateKey)
     }
 }
 

@@ -34,4 +34,29 @@ public enum StudioComposition {
         }
         return composition
     }
+
+    /// Adds `source`, a video track of another file on the same recording clock, to `composition` laid out as `map`
+    /// says, and returns its track's id.
+    static func add(_ source: AVAssetTrack, to composition: AVMutableComposition, map: StudioTimeMap) async throws
+        -> CMPersistentTrackID?
+    {
+        guard
+            let track = composition.addMutableTrack(
+                withMediaType: source.mediaType, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { return nil }
+        let range = try await source.load(.timeRange)
+        for segment in map.segments {
+            // The camera may start or end a little apart from the screen; insert only what it has.
+            let start = max(time(segment.source.start), range.start), end = min(time(segment.source.end), range.end)
+            guard end > start else { continue }
+            let at = time(segment.outputStart + (start.seconds - segment.source.start) / segment.rate)
+            try track.insertTimeRange(CMTimeRange(start: start, end: end), of: source, at: at)
+            if segment.rate != 1 {
+                track.scaleTimeRange(
+                    CMTimeRange(start: at, duration: end - start),
+                    toDuration: time((end - start).seconds / segment.rate))
+            }
+        }
+        return track.trackID
+    }
 }

@@ -36,6 +36,7 @@ struct StudioTimeline: View {
                     }
                     lane("Camera", height: laneHeight) {
                         strip(camera, of: model.cameraFile, missing: "No camera in this recording")
+                            .overlay(cameraHidden)
                     }
                     lane("Audio", height: laneHeight) { wave }
                     lane("Marks", height: laneHeight) { marks(width: laneWidth, height: laneHeight) }
@@ -288,6 +289,27 @@ struct StudioTimeline: View {
             )
             .help(start ? "Drag to move the zoom's start" : "Drag to move the zoom's end")
             .accessibilityIdentifier(start ? "zoom-start-handle" : "zoom-end-handle")
+    }
+
+    /// The spans the camera is hidden in, darkened over the camera's strip, or all of it while it is turned off.
+    private var cameraHidden: some View {
+        GeometryReader { geometry in
+            let layout = model.cameraLayout
+            let spans = layout.map { $0.shown ? $0.hidden : [TimeSpan(start: 0, end: model.duration)] } ?? []
+            ZStack(alignment: .topLeading) {
+                ForEach(spans, id: \.self) { span in
+                    let scale = geometry.size.width / max(model.duration, 0.01)
+                    Rectangle().fill(Color.black.opacity(0.7))
+                        .overlay(
+                            Image(systemName: "video.slash").foregroundStyle(.white.opacity(0.8)).font(.caption)
+                        )
+                        .frame(width: max(2, span.length * scale), height: geometry.size.height)
+                        .offset(x: span.start * scale)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityIdentifier("camera-hidden")
     }
 
     /// Trimmed parts darkened, cuts striped with a button to put them back, sped-up sections labelled.

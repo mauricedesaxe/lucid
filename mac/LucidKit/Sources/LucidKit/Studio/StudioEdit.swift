@@ -79,13 +79,18 @@ public struct StudioEdit: Codable, Hashable, Sendable {
     /// The part of the picture the output shows, with the picture's shape; nil shows all of it.
     public var crop: NormalizedRect?
     public var cursor: CursorStyle
+    /// Where the camera recorded beside the screen shows; nil shows it as `CameraLayout.standard` does.
+    public var camera: CameraLayout?
+    /// What the picture sits on; nil shows the picture alone, filling the output.
+    public var frame: FrameStyle?
 
     /// The smallest crop, as a share of the picture's width and height.
     public static let smallestCrop = 0.1
 
     public init(
         trimStart: Double = 0, trimEnd: Double? = nil, cuts: [TimeSpan] = [], speeds: [SpeedSpan] = [],
-        zooms: [ZoomSegment] = [], crop: NormalizedRect? = nil, cursor: CursorStyle = .standard
+        zooms: [ZoomSegment] = [], crop: NormalizedRect? = nil, cursor: CursorStyle = .standard,
+        camera: CameraLayout? = nil, frame: FrameStyle? = nil
     ) {
         self.trimStart = trimStart
         self.trimEnd = trimEnd
@@ -94,12 +99,14 @@ public struct StudioEdit: Codable, Hashable, Sendable {
         self.zooms = zooms
         self.crop = crop
         self.cursor = cursor
+        self.camera = camera
+        self.frame = frame
     }
 
     /// The recording as it is.
     public static let none = StudioEdit()
 
-    enum CodingKeys: String, CodingKey { case trimStart, trimEnd, cuts, speeds, zooms, crop, cursor }
+    enum CodingKeys: String, CodingKey { case trimStart, trimEnd, cuts, speeds, zooms, crop, cursor, camera, frame }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -110,6 +117,8 @@ public struct StudioEdit: Codable, Hashable, Sendable {
         zooms = try container.decodeIfPresent([ZoomSegment].self, forKey: .zooms) ?? []
         crop = try container.decodeIfPresent(NormalizedRect.self, forKey: .crop)
         cursor = try container.decodeIfPresent(CursorStyle.self, forKey: .cursor) ?? .standard
+        camera = try container.decodeIfPresent(CameraLayout.self, forKey: .camera)
+        frame = try container.decodeIfPresent(FrameStyle.self, forKey: .frame)
         if let crop, !Self.isCrop(crop) {
             throw DecodingError.dataCorruptedError(
                 forKey: .crop, in: container,
@@ -143,6 +152,8 @@ public struct StudioEdit: Codable, Hashable, Sendable {
         if !zooms.isEmpty { try container.encode(zooms, forKey: .zooms) }
         try container.encodeIfPresent(crop, forKey: .crop)
         if cursor != .standard { try container.encode(cursor, forKey: .cursor) }
+        try container.encodeIfPresent(camera, forKey: .camera)
+        try container.encodeIfPresent(frame, forKey: .frame)
     }
 
     /// True for a crop with the picture's shape, inside it and keeping at least the smallest crop.

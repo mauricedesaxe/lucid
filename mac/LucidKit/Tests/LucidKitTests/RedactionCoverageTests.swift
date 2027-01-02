@@ -57,13 +57,17 @@ import Testing
             .write(in: folder)
             let export = try await RecordingExporter.export(folder: folder)
             let frames = try await Self.frames(of: export)
-            // Every source frame is kept, and a held frame is cut where the range starts and ends.
-            let cuts = Self.frameTimes + [start, end].compactMap { $0 }.filter { $0 < Self.clipEnd }
-            for cut in cuts {
+            // The frames sit on the grid of the frame rate export.json names, from the start to the clip's end.
+            let rate = try ExportManifest.read(in: folder.appending(path: RecordingExporter.exportFolder)).video
+                .frameRate
+            let step = 1 / Double(rate)
+            for (index, frame) in frames.enumerated() {
                 #expect(
-                    frames.contains { abs($0.time - cut) < 0.002 },
-                    "no frame starts at \(cut) s for \(start)–\(String(describing: end))")
+                    abs(frame.time - Double(index) * step) < 0.002, "frame \(index) at \(frame.time) s is off its grid")
             }
+            #expect(
+                abs(Double(frames.count) * step - Self.clipEnd) < step,
+                "\(frames.count) frames of \(step) s for the clip")
             for (index, frame) in frames.enumerated() {
                 let until = index + 1 < frames.count ? frames[index + 1].time : Self.clipEnd
                 let shown = start < until && (end ?? .infinity) > frame.time
@@ -88,9 +92,9 @@ import Testing
         print("checked \(Self.ranges.count) redaction ranges, \(checkedFrames) exported frames")
     }
 
-    /// A mark drawn while recording shows in the export only while it is on screen, at its place, even when it
-    /// starts and ends while one frame is held and between two ticks of the video's clock, and the original
-    /// recording stays as it was.
+    /// A mark drawn while recording shows in the export only on frames on screen during it, at its place, even when
+    /// it starts and ends while the recording holds one picture and between two ticks of the video's clock, and the
+    /// original recording stays as it was.
     @Test func inkShowsOnlyDuringItsTimeAndTheOriginalIsUntouched() async throws {
         let folder = try Self.clipFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -111,17 +115,16 @@ import Testing
         let x = 68, y = 90
         // A frame carries the box when it is on screen for more than one tick (1/600 s) of the box's time.
         let tick = 1.0 / 600
+        var drawn = 0
         for (index, frame) in frames.enumerated() {
             let until = index + 1 < frames.count ? frames[index + 1].time : Self.clipEnd
             let pixel = frame.pixels.pixel(x: x, y: y)
             let red = pixel.r > 180 && pixel.g < 120
             #expect(
                 red == (until > 0.27537 + tick && frame.time < 0.42563 - tick), "frame at \(frame.time) s: \(pixel)")
+            if red { drawn += 1 }
         }
-        // Drawn from a frame cut out of the one held from 0.25 s, and gone from a cut of the one held from 0.3 s.
-        #expect(
-            frames.map(\.time).contains { abs($0 - 0.275) < 0.002 }
-                && frames.map(\.time).contains { abs($0 - 0.425) < 0.002 })
+        #expect(drawn > 0, "the box shows on no frame, so the check above proves nothing")
         #expect(try Data(contentsOf: folder.appending(path: RecordingPackager.videoFile)) == original)
     }
 
