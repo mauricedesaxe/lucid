@@ -2,7 +2,8 @@ import { z } from "zod";
 import { type OwnerRequest, type Route, findCapture, notFoundBody, notFoundInit, readBody, revisionNumber } from "./api";
 import { grantRow, revisionRow } from "./db";
 import { Status, apiHeaders, apiInit } from "./http";
-import { TokenBytes, randomToken, recordId, secretToken, sha256Hex } from "./tokens";
+import { TokenBytes, bearer, randomToken, recordId, sha256Hex } from "./tokens";
+import { hostRoutes } from "./processing/hosts";
 import { jobsOf } from "./processing/jobs";
 import { processingRoutes } from "./processing/routes";
 import { revisionFilesOf, revisionRoutes } from "./revisions";
@@ -12,8 +13,6 @@ import { uploadRoutes } from "./uploads";
 // and create or revoke share grants. Every route needs the owner token.
 
 const ownerHashPattern = /^[0-9a-f]{64}$/;
-
-const bearerPattern = /^Bearer \S+$/;
 
 const capturesPath = /^\/api\/captures$/;
 
@@ -27,12 +26,6 @@ const revokePath = /^\/api\/grants\/([^/]+)\/revoke$/;
 
 const ownerHash = z.string().regex(ownerHashPattern);
 
-const bearer = z
-  .string()
-  .regex(bearerPattern)
-  .transform((value) => value.slice("Bearer ".length))
-  .pipe(secretToken);
-
 const createCapture = z.object({
   title: z.string().trim().min(1).max(200),
   description: z.string().trim().max(2000).default(""),
@@ -44,6 +37,7 @@ const routes: Route[] = [
   ...uploadRoutes,
   ...revisionRoutes,
   ...processingRoutes,
+  ...hostRoutes,
   { method: "POST", path: approvePath, handle: approveRevision },
   { method: "POST", path: grantsPath, handle: createGrant },
   { method: "POST", path: revokePath, handle: revokeGrant },
@@ -61,14 +55,17 @@ async function isOwner(request: Request, env: Cloudflare.Env): Promise<boolean> 
 export async function serveOwner(request: Request, env: Cloudflare.Env): Promise<Response> {
   if (!(await isOwner(request, env))) return Response.json({ error: "Owner token required" }, { status: Status.unauthorized, headers: { ...apiHeaders, "www-authenticate": "Bearer" } });
   const { pathname } = new URL(request.url);
+  const allowed: string[] = [];
   for (const route of routes) {
     const match = route.path.exec(pathname);
     if (match === null) continue;
     if (request.method !== route.method) {
-      return new Response("Method not allowed", { status: Status.methodNotAllowed, headers: { allow: route.method } });
+      allowed.push(route.method);
+      continue;
     }
     return route.handle({ request, env, params: match.slice(1) });
   }
+  if (allowed.length > 0) return new Response("Method not allowed", { status: Status.methodNotAllowed, headers: { allow: allowed.join(", ") } });
   return Response.json(notFoundBody, notFoundInit);
 }
 

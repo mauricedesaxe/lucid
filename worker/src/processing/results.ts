@@ -35,7 +35,7 @@ const transcriptAnswer = z.object({
   segments: z.array(z.object({ start: seconds, end: seconds, text })).max(10_000),
 });
 
-const imagesAnswer = z.object({
+export const imagesAnswer = z.object({
   frames: z.array(z.object({ tile: z.number().int().min(1).max(maxTiles), description: text, visibleText: z.string().max(4000) })).max(maxTiles),
 });
 
