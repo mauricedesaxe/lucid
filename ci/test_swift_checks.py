@@ -47,7 +47,7 @@ class StandInTools(unittest.TestCase):
         self.bin.mkdir()
         self.env = {
             # The rollout's exact builds, written out here rather than read from the module under test.
-            "LAZAR_LINT": self.stand_in("lazar-lint", 'echo "lazar-lint cdef64e3a680d282a2071a74e00d567c261c48b9"'),
+            "LAZAR_LINT": self.stand_in("lazar-lint", 'echo "lazar-lint 5a57554eb432a4ade6ec44f50bf560f6263a29a5"'),
             "LAZAR_SWIFTLINT": self.stand_in("swiftlint", 'echo "0.65.1"'),
             "LAZAR_SWIFT_SYNTAX": self.stand_in("swift-syntax", 'echo "lazar-swift-syntax 0.1.0 (swift-syntax 600.0.1)"'),
             "SWIFT_FORMAT": self.stand_in("swift-format", 'echo "6.2.3"'),
@@ -201,30 +201,26 @@ class FormatTest(StandInTools):
             "mac/renamed.swift", "mac/\u00c9cran.swift",
         ])
 
-    def test_a_layout_finding_fails_with_its_line(self) -> None:
-        code, out = self.run_format('echo "mac/edited.swift:1:1: warning: [Indentation] indent by 4 spaces" >&2; exit 1')
-        self.assertEqual(code, 1)
-        self.assertIn("mac/edited.swift:1:1", out)
-        self.assertIn("layout finding", out)
-        self.assertNotIn("Tool failure", out)
-
-    def test_swift_it_cannot_parse_fails_as_a_problem_in_the_code(self) -> None:
-        code, out = self.run_format('echo "/abs/mac/edited.swift:1:8: error: expected \\")\\" to end parameter clause" >&2; exit 1')
-        self.assertEqual(code, 1)
-        self.assertIn("mac/edited.swift:1:8", out)
-        self.assertIn("cannot parse the Swift", out)
-        self.assertNotIn("Tool failure", out)
-
-    def test_a_diagnostic_naming_an_unusual_file_stays_red_without_blaming_the_tool(self) -> None:
+    def test_a_problem_in_the_code_fails_with_its_line_without_blaming_the_tool(self) -> None:
         cases = {
-            "carriage return, still a layout finding": ("mac/car\rriage.swift:1:1: warning: [Indentation] x", "layout finding"),
-            "newline, cannot be sorted": ("mac/new\nline.swift:1:1: warning: [Indentation] x", "cannot sort"),
+            "layout finding": (
+                "mac/edited.swift:1:1: warning: [Indentation] indent by 4 spaces", ("mac/edited.swift:1:1", "layout finding"),
+            ),
+            "Swift it cannot parse": (
+                '/abs/mac/edited.swift:1:8: error: expected ")" to end parameter clause',
+                ("mac/edited.swift:1:8", "cannot parse the Swift"),
+            ),
+            "file name with a carriage return, still a layout finding": (
+                "mac/car\rriage.swift:1:1: warning: [Indentation] x", ("layout finding",),
+            ),
+            "file name with a newline, cannot be sorted": ("mac/new\nline.swift:1:1: warning: [Indentation] x", ("cannot sort",)),
         }
-        for case, (line, verdict) in cases.items():
+        for case, (line, expected) in cases.items():
             with self.subTest(case):
                 code, out = self.run_format(f"printf '%s\\n' '{line}' >&2; exit 1")
                 self.assertEqual(code, 1)
-                self.assertIn(verdict, out)
+                for text in expected:
+                    self.assertIn(text, out)
                 self.assertNotIn("Tool failure", out)
 
     def test_a_formatter_failure_is_a_tool_failure(self) -> None:

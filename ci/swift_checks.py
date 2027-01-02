@@ -22,7 +22,7 @@ from pathlib import Path
 
 SWIFT_ROOT = "mac"
 FORMAT_CONFIG = "mac/.swift-format"
-LAZAR_LINT_VERSION = "lazar-lint cdef64e3a680d282a2071a74e00d567c261c48b9"
+LAZAR_LINT_VERSION = "lazar-lint 5a57554eb432a4ade6ec44f50bf560f6263a29a5"
 SWIFTLINT_VERSION = "0.65.1"
 SWIFT_SYNTAX_BANNER = "lazar-swift-syntax 0.1.0 (swift-syntax 600.0.1)"
 SWIFT_FORMAT_VERSION = "6.2.3"
