@@ -8,7 +8,7 @@ public struct FrameCounts: Codable, Sendable, Equatable {
     /// pauses left out.
     public var captured = 0
     /// Captured frames handed to the file. When the writer stopped early, the file keeps those
-    /// up to its last whole fragment.
+    /// that reached the disk: its whole fragments, or what of the first one did.
     public var written = 0
     /// Captured frames the encoder was not ready for.
     public var dropped = 0
@@ -26,7 +26,7 @@ public enum MediaTrack: String, Codable, Sendable, CaseIterable {
 ///
 /// While recording, the file is a fragmented MP4 that gains a fragment every
 /// `fragmentInterval`, so when the writer fails, as on a full disk, or Lucid quits, the file still
-/// opens and plays up to its last whole fragment. Finishing turns it into an ordinary MP4;
+/// opens and plays what reached the disk: its whole fragments, or what of the first one did. Finishing turns it into an ordinary MP4;
 /// `RecordingPackager` then moves its index to the front for fast start.
 ///
 /// Confined to the serial queue that feeds it: every call after `init` comes from that queue.
@@ -53,7 +53,8 @@ public final class RecordingWriter: @unchecked Sendable {
         public var audioTracks: [MediaTrack]
         public var sources: [(host: CMTime, rect: CGRect)]
         /// Why the writer stopped before the end, when it did. The file then holds what reached
-        /// the disk up to its last whole fragment, which can be shorter than `duration`.
+        /// the disk, its whole fragments or what of the first one did, which can be shorter than
+        /// `duration`.
         public var failure: Failure?
     }
 
@@ -273,19 +274,39 @@ public final class RecordingWriter: @unchecked Sendable {
         }
     }
 
-    /// Cuts a file the writer stopped writing early back to its last whole fragment.
+    /// Cuts a file the writer stopped writing early back to what reached the disk.
     ///
     /// When the disk fills partway through a fragment's samples, AVFoundation still writes that
     /// fragment's index where the samples stopped reaching the disk, at the start of a disk block.
     /// The index then lists samples the file does not hold, and every export of the file fails
     /// with -11880 (Invalid sample cursor), so audio.m4a and the fast-start copy cannot be made.
     /// Cutting the file before that index keeps what the writer keeps when the disk fills between
-    /// fragments: every whole fragment. A file whose fragments are all whole is left as it is.
+    /// fragments: every whole fragment. When the index is the first fragment's movie header, which
+    /// the file cannot play without, it is rewritten in its place to list only the samples on disk.
+    /// A file whose fragments are all whole is left as it is.
     public static func dropIncompleteFragments(_ url: URL) {
-        guard let cut = try? MP4Boxes.firstIncompleteFragment(in: url), let handle = try? FileHandle(forWritingTo: url)
+        guard let cut = try? MP4Boxes.incompleteFragmentCut(in: url), let handle = try? FileHandle(forUpdating: url)
         else { return }
-        try? handle.truncate(atOffset: cut)
-        try? handle.close()
+        defer { try? handle.close() }
+        do {
+            let length = try handle.seekToEnd()
+            try handle.seek(toOffset: cut.offset)
+            let replaced = try handle.read(upToCount: cut.index.count) ?? Data()
+            do {
+                try handle.seek(toOffset: cut.offset)
+                try handle.write(contentsOf: cut.index)
+            } catch {
+                // The disk refused the new header, perhaps partway: the file goes back to how it was.
+                try handle.seek(toOffset: cut.offset)
+                try handle.write(contentsOf: replaced)
+                try handle.truncate(atOffset: length)
+                return
+            }
+            try handle.truncate(atOffset: cut.offset + UInt64(cut.index.count))
+        } catch {
+            // The disk refused a read, the restore or the cut; nothing more can be done for the
+            // file here, so the caller goes on with it as it is.
+        }
     }
 
     private func write(_ frame: CVPixelBuffer, at time: CMTime, captured: Bool) {

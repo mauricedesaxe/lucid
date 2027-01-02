@@ -54,10 +54,21 @@ public enum MP4Boxes {
 }
 
 extension MP4Boxes {
-    /// Where the first movie fragment that does not hold all its samples starts, or nil when every
-    /// fragment does. A fragment is whole when its index (`moof`) is in the file and every run of
-    /// samples it lists lies inside one media data box (`mdat`) that reached the disk.
-    static func firstIncompleteFragment(in url: URL) throws -> UInt64? {
+    /// How to cut a file back to the samples that reached the disk: write `index` at `offset`, then
+    /// end the file after it.
+    struct Cut: Equatable {
+        var offset: UInt64
+        /// The first fragment's movie header rewritten to list only the samples on disk, padded to
+        /// the size of the one it replaces when it can be; empty when the file just ends at `offset`.
+        var index: [UInt8] = []
+    }
+
+    /// How to cut the file back to its samples on disk, or nil when every fragment holds all its
+    /// samples. A fragment is whole when its index is in the file and every sample it lists lies
+    /// inside a media data box (`mdat`) that reached the disk. A later fragment that is not whole is
+    /// cut off at its index (`moof`). The first fragment is indexed by the movie header (`moov`),
+    /// which every fragment needs, so that header is rewritten to list only the samples on disk.
+    static func incompleteFragmentCut(in url: URL) throws -> Cut? {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let length = try handle.seekToEnd()
@@ -72,13 +83,13 @@ extension MP4Boxes {
             var size = UInt64(Self.uint32(bytes, 0))
             var headerSize: UInt64 = 8
             if size == 1 {
-                guard bytes.count == 16 else { return type == "moof" ? offset : nil }
+                guard bytes.count == 16 else { return type == "moof" ? Cut(offset: offset) : nil }
                 size = bytes[8..<16].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
                 headerSize = 16
             } else if size == 0 {
                 size = length - offset
             }
-            guard size >= headerSize else { return type == "moof" ? offset : nil }
+            guard size >= headerSize else { return type == "moof" ? Cut(offset: offset) : nil }
             let end = offset + size
             /// The whole box, header included.
             func box() throws -> [UInt8] {
@@ -89,14 +100,22 @@ extension MP4Boxes {
             case "mdat":
                 media.append(offset + headerSize..<min(end, length))
             case "moov" where end <= length && size <= 1 << 26:
-                defaultSizes = Self.trackDefaultSizes(moov: try box())
+                let moov = try box()
+                if let trimmed = Self.movie(moov, trimmedTo: media) {
+                    let padding = moov.count - trimmed.count
+                    return Cut(
+                        offset: offset,
+                        index: padding >= 8
+                            ? trimmed + Self.box("free", Array(repeating: 0, count: padding - 8)) : trimmed)
+                }
+                defaultSizes = Self.trackDefaultSizes(moov: moov)
             case "moof":
                 guard end <= length, size <= 1 << 24,
                     let runs = Self.sampleRuns(moof: try box(), at: offset, defaultSizes: defaultSizes),
                     runs.allSatisfy({ run in
                         media.contains { $0.lowerBound <= run.lowerBound && run.upperBound <= $0.upperBound }
                     })
-                else { return offset }
+                else { return Cut(offset: offset) }
             default:
                 break
             }
@@ -176,7 +195,7 @@ extension MP4Boxes {
     }
 
     /// The boxes directly inside `range` of `bytes`, with their contents' ranges.
-    private static func children(of bytes: [UInt8], in range: Range<Int>) -> [(type: String, body: Range<Int>)] {
+    static func children(of bytes: [UInt8], in range: Range<Int>) -> [(type: String, body: Range<Int>)] {
         var boxes: [(String, Range<Int>)] = []
         var offset = range.lowerBound
         while offset + 8 <= range.upperBound {
@@ -188,12 +207,12 @@ extension MP4Boxes {
         return boxes
     }
 
-    private static func uint32(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
+    static func uint32(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
         bytes[offset..<offset + 4].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
     }
 
     /// Reads big-endian fields from a box's contents, refusing to read past them.
-    private struct Reader {
+    struct Reader {
         let bytes: [UInt8]
         var range: Range<Int>
 
