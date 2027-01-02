@@ -43,8 +43,6 @@ public final class RecordingController {
     }
 
     public static let countdownSeconds = 3
-    /// How often Lucid looks again for room to make a fragmented recording fast start.
-    public static let fastStartRetry: Duration = .seconds(60)
 
     public private(set) var phase: Phase = .idle
     /// Seconds recorded so far, pauses left out.
@@ -76,8 +74,8 @@ public final class RecordingController {
     /// Saved recordings still fragmented because their disk had no room for the fast-start copy.
     private var fragmented: Set<URL> = []
     private(set) var fastStartPass: Task<Void, Never>?
-    /// How often a recording saved fragmented on Stop is tried again; shortened by tests.
-    @ObservationIgnored var fastStartInterval = fastStartRetry
+    /// How often a recording waiting for disk space is tried again; shortened by tests.
+    @ObservationIgnored var fastStartInterval: Duration = .seconds(60)
 
     public init(library: RecordingLibrary = .standard) {
         self.library = library
@@ -94,15 +92,15 @@ public final class RecordingController {
     /// Makes fast start every recording in the library saved fragmented because its disk had no
     /// room for the fast-start copy, and returns once none is left. Run at launch, after
     /// `recoverInterrupted`. While a recording waits for disk space, it looks again every
-    /// `interval`; no copy starts while a recording is being made or saved, whose disk space it
+    /// `fastStartInterval`; no copy starts while a recording is being made or saved, whose disk space it
     /// could take.
-    public func finishFastStart(retryingEvery interval: Duration = fastStartRetry) async {
+    public func finishFastStart() async {
         fragmented.formUnion(library.recordings().filter { !$0.manifest.isFastStart }.map(\.folder))
-        await retryFastStart(every: interval).value
+        await retryFastStart().value
     }
 
     /// The pass that works through `fragmented`, started unless it is already running.
-    private func retryFastStart(every interval: Duration) -> Task<Void, Never> {
+    private func retryFastStart() -> Task<Void, Never> {
         if let fastStartPass { return fastStartPass }
         let pass = Task { [weak self] in
             while let self {
@@ -116,7 +114,7 @@ public final class RecordingController {
                     self.fastStartPass = nil
                     return
                 }
-                try? await Task.sleep(for: interval)
+                try? await Task.sleep(for: self.fastStartInterval)
             }
         }
         fastStartPass = pass
@@ -291,7 +289,7 @@ public final class RecordingController {
         libraryVersion += 1
         if !manifest.isFastStart {
             fragmented.insert(input.folder)
-            _ = retryFastStart(every: fastStartInterval)
+            _ = retryFastStart()
         }
         return manifest
     }
