@@ -6,8 +6,9 @@ import Foundation
 /// Writes `export.mp4`, the recording meant for sharing: every frame of recording.mp4 with the masks shown at its
 /// time burned in first and the other marks drawn over them, and the sound copied as it is. When the recording has
 /// a studio edit (project.json), the export plays that edit: trimmed and cut parts left out, sped-up sections
-/// faster with one frame kept per frame of the recording's frame rate, and each mark shown wherever the output
-/// plays a moment it shows at. recording.mp4 stays the untouched original on this Mac.
+/// faster with one frame kept per frame of the recording's frame rate, the picture cropped and zoomed as the edit
+/// says with every mark moved and scaled with it, the pointer drawn from cursor.json, and each mark shown wherever
+/// the output plays a moment it shows at. recording.mp4 stays the untouched original on this Mac.
 public enum RecordingExporter {
     public static let exportFile = "export.mp4"
     /// Where the export is written until it is complete, so a failed or stopped export leaves no export.mp4.
@@ -66,23 +67,24 @@ public enum RecordingExporter {
         let source = AVURLAsset(url: folder.appending(path: RecordingPackager.videoFile))
         let duration = try await length(of: source)
         let edit = try edit(in: folder, duration: duration) ?? .none
+        let frames = StudioFrames(edit: edit, track: CursorTrack.read(in: folder), duration: duration)
         let partial = folder.appending(path: partialFile)
         let output = folder.appending(path: exportFile)
         try? FileManager.default.removeItem(at: partial)
         do {
-            if edit == .none {
+            let map = StudioTimeMap(edit: edit, duration: duration)
+            if !edit.changesTime {
                 try await ExportJob(
                     asset: source, destination: partial, annotations: annotations, decodesSound: false,
-                    spedUp: nil, progress: progress
+                    spedUp: nil, frames: frames.isPlain ? nil : frames, map: map, progress: progress
                 ).run()
             } else {
-                let map = StudioTimeMap(edit: edit, duration: duration)
                 let marks = annotations.map(map.mapped)
                 try await ExportJob(
                     asset: try await StudioComposition.make(from: source, map: map), destination: partial,
                     annotations: marks, decodesSound: true,
                     spedUp: frameRate(in: folder).flatMap { SpedUpFrames(map: map, frameRate: $0, marks: marks) },
-                    progress: progress
+                    frames: frames.isPlain ? nil : frames, map: map, progress: progress
                 ).run()
             }
             try? FileManager.default.removeItem(at: output)
@@ -120,13 +122,34 @@ public enum RecordingExporter {
     /// that falls while it is on screen, so a mark shows only from its start to its end even on a frame held
     /// for seconds. Each copy takes the marks of its rounded times, so a start is rounded down and an end up: a
     /// mark whose end falls between two ticks would otherwise stay on the copy cut at its end, held for seconds.
-    static func pieceTimes(of start: CMTime, until: Double, annotations: RecordingAnnotations?) -> [CMTime] {
+    /// When the output moves between frames, as a zoom or the pointer does, a copy also starts every
+    /// `1 / motionRate` seconds, so the move plays smoothly over a frame held still.
+    /// `differ(a, b)` says whether the output looks different at output time `b` than at `a`; a motion copy starts
+    /// only where it does, so a still stretch stays one frame.
+    static func pieceTimes(
+        of start: CMTime, until: Double, annotations: RecordingAnnotations?, motionRate: Int32? = nil,
+        differ: (Double, Double) -> Bool = { _, _ in true }
+    ) -> [CMTime] {
         var times = [start]
-        guard let annotations else { return times }
-        let scale = max(start.timescale, 600)
-        let starts = annotations.marks.map { tick($0.start, scale: scale, up: false) }
-        let ends = annotations.marks.compactMap { $0.end.map { tick($0, scale: scale, up: true) } }
-        for time in Set(starts + ends).sorted() where time > start && time.seconds < until {
+        var cuts: [CMTime] = []
+        if let annotations {
+            let scale = max(start.timescale, 600)
+            cuts += annotations.marks.map { tick($0.start, scale: scale, up: false) }
+            cuts += annotations.marks.compactMap { $0.end.map { tick($0, scale: scale, up: true) } }
+        }
+        if let motionRate, motionRate > 0 {
+            var index = CMTimeValue((start.seconds * Double(motionRate)).rounded(.down)) + 1
+            var shown = start.seconds
+            while Double(index) / Double(motionRate) < until {
+                let time = CMTime(value: index, timescale: motionRate)
+                if differ(shown, time.seconds) {
+                    cuts.append(time)
+                    shown = time.seconds
+                }
+                index += 1
+            }
+        }
+        for time in Set(cuts).sorted() where time > start && time.seconds < until {
             times.append(time)
         }
         return times
@@ -141,17 +164,26 @@ public enum RecordingExporter {
         return CMTime(value: value, timescale: scale)
     }
 
-    /// One video frame with the marks shown during `[from, to)` burned in; the frame as it is when none show.
+    /// One video frame with the marks shown during `[from, to)` burned in, framed and with the pointer drawn as
+    /// `frames` says for the recording moment `map` plays at `from`; the frame as it is when nothing is drawn.
     static func render(
-        _ frame: CVPixelBuffer, annotations: RecordingAnnotations?, from: Double, to: Double, pool: CVPixelBufferPool?
+        _ frame: CVPixelBuffer, annotations: RecordingAnnotations?, from: Double, to: Double, pool: CVPixelBufferPool?,
+        frames: StudioFrames? = nil, map: StudioTimeMap? = nil
     ) throws
         -> CVPixelBuffer
     {
         let marks = annotations?.marks(from: from, to: to) ?? []
-        guard !marks.isEmpty else { return frame }
-        guard let image = cgImage(frame), let redacted = StillMarkRenderer.burn(marks, into: image),
-            let pool, let out = draw(redacted.image, pool: pool)
-        else { throw Failure.cannotDraw }
+        guard !marks.isEmpty || frames != nil else { return frame }
+        guard let image = cgImage(frame) else { throw Failure.cannotDraw }
+        let redacted =
+            if let frames {
+                StudioFrameRenderer.render(
+                    image, at: map?.source(at: from) ?? from, marks: marks, frames: frames,
+                    size: PixelSize(width: image.width, height: image.height))
+            } else {
+                StillMarkRenderer.burn(marks, into: image)
+            }
+        guard let redacted, let pool, let out = draw(redacted.image, pool: pool) else { throw Failure.cannotDraw }
         return out
     }
 
@@ -198,17 +230,25 @@ private final class ExportJob: @unchecked Sendable {
     let annotations: RecordingAnnotations?
     let decodesSound: Bool
     let spedUp: SpedUpFrames?
+    let frames: StudioFrames?
+    let map: StudioTimeMap
     let progress: @Sendable (Double) -> Void
+
+    /// Frames a second drawn over a held frame while the output moves.
+    static let motionRate: Int32 = 30
 
     init(
         asset: AVAsset, destination: URL, annotations: RecordingAnnotations?, decodesSound: Bool,
-        spedUp: SpedUpFrames?, progress: @escaping @Sendable (Double) -> Void
+        spedUp: SpedUpFrames?, frames: StudioFrames?, map: StudioTimeMap,
+        progress: @escaping @Sendable (Double) -> Void
     ) {
         self.asset = asset
         self.destination = destination
         self.annotations = annotations
         self.decodesSound = decodesSound
         self.spedUp = spedUp
+        self.frames = frames
+        self.map = map
         self.progress = progress
     }
 
@@ -296,7 +336,8 @@ private final class ExportJob: @unchecked Sendable {
         }
         writer.shouldOptimizeForNetworkUse = true
         let width = Int(size.width), height = Int(size.height)
-        let fps = max(1, Int(frameRate.rounded()))
+        let moves = frames?.moves == true
+        let fps = max(moves ? Int(Self.motionRate) : 1, Int(frameRate.rounded()))
         let videoIn = Self.videoInput(width: width, height: height, fps: fps)
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: videoIn,
@@ -316,6 +357,9 @@ private final class ExportJob: @unchecked Sendable {
         let video = VideoLane(
             output: videoOut, input: videoIn, adaptor: adaptor, annotations: annotations, spedUp: spedUp, end: end,
             progress: progress)
+        video.frames = frames
+        video.map = map
+        video.motionRate = moves ? Self.motionRate : nil
         let sounds = audio.enumerated().map { index, lane in
             AudioLane(output: lane.0, input: lane.1, label: "audio\(index)")
         }

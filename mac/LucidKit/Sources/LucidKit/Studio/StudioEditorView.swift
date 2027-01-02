@@ -17,7 +17,7 @@ public struct RecordingEditorView: View {
                 StudioPicture(model: model)
                 transport
                 StudioTimeline(model: model)
-                    .frame(height: 250)
+                    .frame(height: 290)
             }
             .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -65,6 +65,24 @@ public struct RecordingEditorView: View {
         .disabled(model.selection == nil || !model.canEditTimeline)
         .help("Play the selected part 2× faster; more speeds in the menu")
         .accessibilityIdentifier("speed")
+        Button {
+            model.zoomSelection()
+        } label: {
+            Label("Zoom", systemImage: "plus.magnifyingglass")
+        }
+        .fixedSize()
+        .disabled(model.selection == nil || !model.canEditTimeline)
+        .help("Zoom in on the selected part")
+        .accessibilityIdentifier("zoom")
+        Button {
+            model.proposeZooms()
+        } label: {
+            Label("Auto Zoom", systemImage: "wand.and.stars")
+        }
+        .fixedSize()
+        .disabled(model.cursorTrack == nil || !model.canEditTimeline)
+        .help("Propose a zoom on each group of clicks and each stretch of typing, in place of the zooms there are")
+        .accessibilityIdentifier("auto-zoom")
     }
 
     private var transport: some View {
@@ -124,7 +142,8 @@ public struct RecordingEditorView: View {
     }
 }
 
-/// The player: the edited recording with its marks, where dragging while paused hides an area.
+/// The player: the edited recording with its marks, where dragging while paused hides or crops to an area, and a
+/// click while a zoom is picked zooms it on the point clicked.
 private struct StudioPicture: View {
     let model: RecordingEditorModel
     @State private var dragStart: CGPoint?
@@ -147,22 +166,35 @@ private struct StudioPicture: View {
             .gesture(
                 DragGesture(minimumDistance: 2)
                     .onChanged { value in
-                        guard model.canEditMarks, !model.isPlaying else { return }
+                        guard model.pictureDrag == .crop ? model.canEditTimeline : model.canEditMarks, !model.isPlaying
+                        else { return }
                         let start = dragStart ?? value.startLocation
                         dragStart = start
                         dragRect = CGRect(corner: start, value.location).intersection(fitted)
                     }
                     .onEnded { _ in
                         if let rect = dragRect, fitted.width > 0, fitted.height > 0 {
-                            model.addMask(
-                                NormalizedRect(
-                                    x: (rect.minX - fitted.minX) / fitted.width,
-                                    y: (rect.minY - fitted.minY) / fitted.height,
-                                    width: rect.width / fitted.width, height: rect.height / fitted.height))
+                            let shown = NormalizedRect(
+                                x: (rect.minX - fitted.minX) / fitted.width,
+                                y: (rect.minY - fitted.minY) / fitted.height,
+                                width: rect.width / fitted.width, height: rect.height / fitted.height)
+                            switch model.pictureDrag {
+                            case .hide: model.addMask(output: shown)
+                            case .crop: model.crop(output: shown)
+                            }
                         }
                         dragStart = nil
                         dragRect = nil
                     }
+            )
+            .simultaneousGesture(
+                SpatialTapGesture().onEnded { tap in
+                    guard model.zoom != nil, !model.isPlaying, fitted.contains(tap.location) else { return }
+                    model.setZoomFocus(
+                        output: NormalizedPoint(
+                            x: (tap.location.x - fitted.minX) / fitted.width,
+                            y: (tap.location.y - fitted.minY) / fitted.height))
+                }
             )
             .accessibilityIdentifier("studio-player")
         }

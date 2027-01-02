@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The timeline, across the whole recording: a ruler, then one lane each for the screen, the camera, the sound and
-/// the marks. Trimmed and cut parts stay in view, shaded, so the edit can be seen and undone; the yellow handles
+/// The timeline, across the whole recording: a ruler, then one lane each for the screen, the camera, the sound, the
+/// marks and the zooms. Trimmed and cut parts stay in view, shaded, so the edit can be seen and undone; the yellow handles
 /// move the trim, a drag selects a span and a click moves the playhead.
 struct StudioTimeline: View {
     let model: RecordingEditorModel
@@ -14,6 +14,9 @@ struct StudioTimeline: View {
     @State private var dragFrom: Double?
     /// The trim handle being dragged and where it is now.
     @State private var trimDrag: (start: Bool, time: Double)?
+    /// The picked zoom's end being dragged and where it is now.
+    @State private var zoomDrag: (start: Bool, time: Double)?
+    static let lanes = 5.0
 
     static let labelWidth = 74.0
     /// Room after the recording's end, so the end trim handle drawn there stays in view.
@@ -23,7 +26,7 @@ struct StudioTimeline: View {
     var body: some View {
         GeometryReader { geometry in
             let laneWidth = max(1, geometry.size.width - Self.labelWidth - Self.trailingGutter)
-            let laneHeight = (geometry.size.height - Self.rulerHeight) / 4
+            let laneHeight = (geometry.size.height - Self.rulerHeight) / Self.lanes
             let x = { (time: Double) in Self.labelWidth + time / max(model.duration, 0.01) * laneWidth }
             ZStack(alignment: .topLeading) {
                 VStack(spacing: 0) {
@@ -36,6 +39,7 @@ struct StudioTimeline: View {
                     }
                     lane("Audio", height: laneHeight) { wave }
                     lane("Marks", height: laneHeight) { marks(width: laneWidth, height: laneHeight) }
+                    lane("Zoom", height: laneHeight) { Color.clear }
                 }
                 .padding(.trailing, Self.trailingGutter)
                 editShading(x: x, height: geometry.size.height)
@@ -52,6 +56,7 @@ struct StudioTimeline: View {
                 Rectangle().fill(Color.red).frame(width: 2, height: geometry.size.height)
                     .offset(x: x(model.sourceTime) - 1)
                     .allowsHitTesting(false)
+                zooms(x: x, top: geometry.size.height - laneHeight, height: laneHeight, laneWidth: laneWidth)
                 trimHandle(start: true, x: x, height: geometry.size.height, laneWidth: laneWidth)
                 trimHandle(start: false, x: x, height: geometry.size.height, laneWidth: laneWidth)
             }
@@ -89,7 +94,7 @@ struct StudioTimeline: View {
     private func scrub(laneWidth: Double) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named("timeline"))
             .onChanged { value in
-                guard model.canEditTimeline, trimDrag == nil else { return }
+                guard model.canEditTimeline, trimDrag == nil, zoomDrag == nil else { return }
                 let from = dragFrom ?? time(at: value.startLocation.x, laneWidth: laneWidth)
                 dragFrom = from
                 let to = time(at: value.location.x, laneWidth: laneWidth)
@@ -99,7 +104,7 @@ struct StudioTimeline: View {
             }
             .onEnded { value in
                 defer { dragFrom = nil }
-                guard trimDrag == nil else { return }
+                guard trimDrag == nil, zoomDrag == nil else { return }
                 if abs(value.translation.width) <= 3 {
                     model.selection = nil
                     model.seek(source: time(at: value.location.x, laneWidth: laneWidth))
@@ -220,6 +225,69 @@ struct StudioTimeline: View {
             }
         }
         return rows
+    }
+
+    /// Each zoom as a bar in the Zoom lane with its level, picked with a click; the picked one has a handle at each
+    /// end to drag it longer or shorter.
+    private func zooms(x: @escaping (Double) -> Double, top: Double, height: Double, laneWidth: Double) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(model.edit.zooms) { zoom in
+                let picked = zoom.id == model.selectedZoom
+                let start = zoomDrag.flatMap { picked && $0.start ? $0.time : nil } ?? zoom.span.start
+                let end = zoomDrag.flatMap { picked && !$0.start ? $0.time : nil } ?? zoom.span.end
+                Button {
+                    model.selectedZoom = picked ? nil : zoom.id
+                    if !picked { model.seek(source: zoom.span.start) }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: zoom.followsCursor ? "cursorarrow.motionlines" : "plus.magnifyingglass")
+                        Text(RecordingEditorModel.rateText(zoom.level)).monospacedDigit()
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .frame(width: max(6, x(end) - x(start)), height: height - 6, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4).fill(Color.indigo.opacity(picked ? 1 : 0.7))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4).stroke(Color.white, lineWidth: picked ? 2 : 0))
+                    )
+                    .clipped()
+                }
+                .buttonStyle(.plain)
+                .offset(x: x(start), y: top + 3)
+                .help(
+                    "Zoom \(RecordingEditorModel.rateText(zoom.level)) \(RecordingEditorModel.stamp(zoom.span.start))–\(RecordingEditorModel.stamp(zoom.span.end)); click to change it"
+                )
+                .accessibilityIdentifier("zoom-\(model.edit.zooms.firstIndex(of: zoom) ?? 0)")
+                if picked {
+                    zoomHandle(start: true, at: x(start), top: top, height: height, laneWidth: laneWidth)
+                    zoomHandle(start: false, at: x(end), top: top, height: height, laneWidth: laneWidth)
+                }
+            }
+        }
+    }
+
+    /// A handle at one end of the picked zoom, dragged to move that end; the zoom changes when the drag ends.
+    private func zoomHandle(start: Bool, at x: Double, top: Double, height: Double, laneWidth: Double) -> some View {
+        RoundedRectangle(cornerRadius: 2).fill(Color.white)
+            .frame(width: 6, height: height - 6)
+            .offset(x: x - 3, y: top + 3)
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .named("timeline"))
+                    .onChanged { value in
+                        guard model.canEditTimeline else { return }
+                        zoomDrag = (start, self.time(at: value.location.x, laneWidth: laneWidth))
+                    }
+                    .onEnded { _ in
+                        if let drag = zoomDrag {
+                            drag.start ? model.setZoomSpan(start: drag.time) : model.setZoomSpan(end: drag.time)
+                        }
+                        zoomDrag = nil
+                    }
+            )
+            .help(start ? "Drag to move the zoom's start" : "Drag to move the zoom's end")
+            .accessibilityIdentifier(start ? "zoom-start-handle" : "zoom-end-handle")
     }
 
     /// Trimmed parts darkened, cuts striped with a button to put them back, sped-up sections labelled.

@@ -58,8 +58,10 @@ public struct SpeedSpan: Codable, Hashable, Sendable {
     }
 }
 
-/// How a recording is played back: the part kept by the trim, minus the cuts, with some sections sped up. Every
-/// time in it is recording time, so the recording's files are never changed; the output is worked out from them.
+/// How a recording is played back: the part kept by the trim, minus the cuts, with some sections sped up, the
+/// picture cropped and zoomed in places, and the pointer drawn over it. Every time in it is recording time and every
+/// place a fraction of the recorded picture, so the recording's files are never changed; the output is worked out
+/// from them.
 public struct StudioEdit: Codable, Hashable, Sendable {
     /// The shortest output an edit may leave, so a trim or cut never removes the whole recording.
     public static let shortestOutput = 0.1
@@ -72,18 +74,32 @@ public struct StudioEdit: Codable, Hashable, Sendable {
     public var cuts: [TimeSpan]
     /// Sections played faster, in order and apart.
     public var speeds: [SpeedSpan]
+    /// Sections shown closer, in order and apart.
+    public var zooms: [ZoomSegment]
+    /// The part of the picture the output shows, with the picture's shape; nil shows all of it.
+    public var crop: NormalizedRect?
+    public var cursor: CursorStyle
 
-    public init(trimStart: Double = 0, trimEnd: Double? = nil, cuts: [TimeSpan] = [], speeds: [SpeedSpan] = []) {
+    /// The smallest crop, as a share of the picture's width and height.
+    public static let smallestCrop = 0.1
+
+    public init(
+        trimStart: Double = 0, trimEnd: Double? = nil, cuts: [TimeSpan] = [], speeds: [SpeedSpan] = [],
+        zooms: [ZoomSegment] = [], crop: NormalizedRect? = nil, cursor: CursorStyle = .standard
+    ) {
         self.trimStart = trimStart
         self.trimEnd = trimEnd
         self.cuts = cuts
         self.speeds = speeds
+        self.zooms = zooms
+        self.crop = crop
+        self.cursor = cursor
     }
 
     /// The recording as it is.
     public static let none = StudioEdit()
 
-    enum CodingKeys: String, CodingKey { case trimStart, trimEnd, cuts, speeds }
+    enum CodingKeys: String, CodingKey { case trimStart, trimEnd, cuts, speeds, zooms, crop, cursor }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -91,6 +107,18 @@ public struct StudioEdit: Codable, Hashable, Sendable {
         trimEnd = try container.decodeIfPresent(RecordingSeconds.self, forKey: .trimEnd)?.value
         cuts = try container.decode([TimeSpan].self, forKey: .cuts)
         speeds = try container.decode([SpeedSpan].self, forKey: .speeds)
+        zooms = try container.decodeIfPresent([ZoomSegment].self, forKey: .zooms) ?? []
+        crop = try container.decodeIfPresent(NormalizedRect.self, forKey: .crop)
+        cursor = try container.decodeIfPresent(CursorStyle.self, forKey: .cursor) ?? .standard
+        if let crop, !Self.isCrop(crop) {
+            throw DecodingError.dataCorruptedError(
+                forKey: .crop, in: container,
+                debugDescription: "a crop has the picture's shape and keeps at least a tenth of it")
+        }
+        guard zip(zooms, zooms.dropFirst()).allSatisfy({ $0.span.end <= $1.span.start }) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .zooms, in: container, debugDescription: "zooms are out of order or overlap")
+        }
         if let trimEnd, trimEnd <= trimStart {
             throw DecodingError.dataCorruptedError(
                 forKey: .trimEnd, in: container, debugDescription: "the trim ends before it starts")
@@ -111,7 +139,20 @@ public struct StudioEdit: Codable, Hashable, Sendable {
         try container.encodeIfPresent(trimEnd, forKey: .trimEnd)
         try container.encode(cuts, forKey: .cuts)
         try container.encode(speeds, forKey: .speeds)
+        // Left out while unused, so a project made before zooms keeps its bytes.
+        if !zooms.isEmpty { try container.encode(zooms, forKey: .zooms) }
+        try container.encodeIfPresent(crop, forKey: .crop)
+        if cursor != .standard { try container.encode(cursor, forKey: .cursor) }
     }
+
+    /// True for a crop with the picture's shape, inside it and keeping at least the smallest crop.
+    static func isCrop(_ rect: NormalizedRect) -> Bool {
+        abs(rect.width - rect.height) < 1e-9 && rect.width >= smallestCrop - 1e-9 && rect.x >= 0 && rect.y >= 0
+            && rect.maxX <= 1 + 1e-9 && rect.maxY <= 1 + 1e-9
+    }
+
+    /// True when the edit changes which moments play or how fast, not only how the picture looks.
+    public var changesTime: Bool { trimStart != 0 || trimEnd != nil || !cuts.isEmpty || !speeds.isEmpty }
 
     /// The trim's end in a recording `duration` seconds long.
     public func trimEnd(in duration: Double) -> Double { min(trimEnd ?? duration, duration) }
@@ -160,6 +201,49 @@ public struct StudioEdit: Codable, Hashable, Sendable {
         return edit
     }
 
+    /// This edit with `zoom` in it, in place of the zoom with its id if there is one, and the other zooms taken out of
+    /// its span; nil when the zoom would be shorter than the shortest zoom.
+    public func settingZoom(_ zoom: ZoomSegment, duration: Double) -> StudioEdit? {
+        var zoom = zoom
+        zoom.span = TimeSpan(start: max(0, zoom.span.start), end: min(duration, zoom.span.end))
+        zoom.level = min(max(zoom.level, ZoomSegment.levels.lowerBound), ZoomSegment.levels.upperBound)
+        zoom.focus = zoom.focus.clamped
+        guard zoom.span.length >= ZoomSegment.shortest - 1e-9 else { return nil }
+        var edit = self
+        edit.zooms = Self.removing(zoom.span, from: zooms.filter { $0.id != zoom.id }) + [zoom]
+        edit.zooms.sort { $0.span.start < $1.span.start }
+        return edit.checked(duration: duration)
+    }
+
+    /// This edit with the zoom `id` removed.
+    public func removingZoom(_ id: UUID) -> StudioEdit {
+        var edit = self
+        edit.zooms.removeAll { $0.id == id }
+        return edit
+    }
+
+    /// This edit with `zooms` in place of its own, as the studio proposes them.
+    public func replacingZooms(with zooms: [ZoomSegment], duration: Double) -> StudioEdit? {
+        var edit = self
+        edit.zooms = zooms.sorted { $0.span.start < $1.span.start }
+        return edit.checked(duration: duration)
+    }
+
+    /// This edit showing only `rect` of the picture, grown or moved to the picture's shape and kept inside it; nil
+    /// removes the crop.
+    public func cropping(to rect: NormalizedRect?) -> StudioEdit {
+        var edit = self
+        guard let rect else {
+            edit.crop = nil
+            return edit
+        }
+        let side = min(1, max(Self.smallestCrop, rect.width, rect.height))
+        let x = min(max(rect.x + rect.width / 2 - side / 2, 0), 1 - side)
+        let y = min(max(rect.y + rect.height / 2 - side / 2, 0), 1 - side)
+        edit.crop = side >= 1 ? nil : NormalizedRect(x: x, y: y, width: side, height: side)
+        return edit
+    }
+
     /// The edit kept inside the recording with empty spans dropped, or nil when its output would be too short.
     func checked(duration: Double) -> StudioEdit? {
         var edit = self
@@ -168,6 +252,12 @@ public struct StudioEdit: Codable, Hashable, Sendable {
         let inside = { (span: TimeSpan) in TimeSpan(start: max(0, span.start), end: min(duration, span.end)) }
         edit.cuts = Self.union(cuts.map(inside).filter { $0.length > 0 })
         edit.speeds = speeds.map { SpeedSpan(span: inside($0.span), rate: $0.rate) }.filter { $0.span.length > 0 }
+        edit.zooms = zooms.map { zoom in
+            var zoom = zoom
+            zoom.span = inside(zoom.span)
+            return zoom
+        }
+        .filter { $0.span.length >= ZoomSegment.shortest - 1e-9 }
         guard edit.trimEnd.map({ $0 > edit.trimStart }) ?? true,
             StudioTimeMap(edit: edit, duration: duration).outputDuration >= Self.shortestOutput
         else { return nil }
@@ -185,6 +275,19 @@ public struct StudioEdit: Codable, Hashable, Sendable {
             }
         }
         return joined
+    }
+
+    /// Zooms with `span` taken out of them, shortening one it overlaps and dropping one left too short; a zoom
+    /// `span` falls inside keeps its longer side.
+    static func removing(_ span: TimeSpan, from zooms: [ZoomSegment]) -> [ZoomSegment] {
+        zooms.compactMap { zoom -> ZoomSegment? in
+            guard zoom.span.start < span.end, zoom.span.end > span.start else { return zoom }
+            let before = TimeSpan(start: zoom.span.start, end: min(zoom.span.end, span.start))
+            let after = TimeSpan(start: max(zoom.span.start, span.end), end: zoom.span.end)
+            var kept = zoom
+            kept.span = before.length >= after.length ? before : after
+            return kept.span.length >= ZoomSegment.shortest ? kept : nil
+        }
     }
 
     /// Sped-up sections with `span` taken out of them, splitting one it falls inside.

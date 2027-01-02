@@ -2,7 +2,7 @@
 
 This is the source of truth for what we are building. It records the product idea, the eleven decisions settled so far, the architecture and the roadmap. When code and this document disagree, change one of them on purpose, in a commit that says which.
 
-Status: building. The Mac app (menu bar app, permission onboarding, region, window and display screenshots, screen recording, camera recording alone or beside the screen, live ink while recording, and redacted MP4 export, saved to a local library) lives in `mac/`, and the `mac` job in `ci.yml` builds and tests it.
+Status: building. The Mac app (menu bar app, permission onboarding, region, window and display screenshots, screen recording, camera recording alone or beside the screen, live ink while recording, redacted MP4 export, and a studio with trims, cuts, speed-ups, crop, auto-zoom and a smoothed pointer, saved to a local library) lives in `mac/`, and the `mac` job in `ci.yml` builds and tests it.
 
 Name: Lucid. The product owner chose it; it is decided. Lucid is the product name throughout, and the repository is named lucid.
 

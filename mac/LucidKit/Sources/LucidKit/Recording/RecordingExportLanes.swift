@@ -67,6 +67,12 @@ final class VideoLane: ExportLane, @unchecked Sendable {
     var queued: [(sample: CMSampleBuffer, time: CMTime, from: Double, to: Double)] = []
     /// Set once the reader has no more frames.
     var readAll = false
+    /// How the edit frames each output frame and draws the pointer; nil draws only the marks.
+    var frames: StudioFrames?
+    /// Where each output time plays in the recording.
+    var map: StudioTimeMap?
+    /// Frames a second drawn over a held frame while the output moves; nil when it does not.
+    var motionRate: Int32?
 
     init(
         output: AVAssetReaderTrackOutput, input: AVAssetWriterInput, adaptor: AVAssetWriterInputPixelBufferAdaptor,
@@ -117,8 +123,14 @@ final class VideoLane: ExportLane, @unchecked Sendable {
     }
 
     private func queue(_ sample: CMSampleBuffer, until: Double) {
+        let size = sample.imageBuffer.map { (Double(CVPixelBufferGetWidth($0)), Double(CVPixelBufferGetHeight($0))) }
         let times = RecordingExporter.pieceTimes(
-            of: sample.presentationTimeStamp, until: until, annotations: annotations)
+            of: sample.presentationTimeStamp, until: until, annotations: annotations, motionRate: motionRate
+        ) { [frames, map] earlier, later in
+            guard let frames, let size else { return true }
+            let source = { (time: Double) in map?.source(at: time) ?? time }
+            return frames.differ(source(earlier), source(later), width: size.0, height: size.1)
+        }
         for (index, time) in times.enumerated() {
             let to = index + 1 < times.count ? times[index + 1].seconds : until
             queued.append((sample, time, time.seconds, to))
@@ -129,7 +141,8 @@ final class VideoLane: ExportLane, @unchecked Sendable {
         guard let frame = piece.sample.imageBuffer else { return }
         let time = piece.time
         let rendered = try RecordingExporter.render(
-            frame, annotations: annotations, from: piece.from, to: piece.to, pool: adaptor.pixelBufferPool)
+            frame, annotations: annotations, from: piece.from, to: piece.to, pool: adaptor.pixelBufferPool,
+            frames: frames, map: map)
         guard adaptor.append(rendered, withPresentationTime: time) else {
             throw RecordingExporter.Failure.writer("a frame was refused")
         }
