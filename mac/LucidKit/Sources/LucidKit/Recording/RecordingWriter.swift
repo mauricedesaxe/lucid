@@ -244,6 +244,7 @@ public final class RecordingWriter: @unchecked Sendable {
             audioTracks: MediaTrack.allCases.filter(audioWritten.contains), sources: sources)
         if let failure {
             result.failure = failure
+            Self.dropIncompleteFragments(url)
             return completion(.success(result))
         }
         if let lastFrame, end > lastVideoTime { write(lastFrame, at: end, captured: false) }
@@ -254,9 +255,25 @@ public final class RecordingWriter: @unchecked Sendable {
             var finished = result
             if writer.status != .completed {
                 finished.failure = .writer(writer.error?.localizedDescription ?? "did not finish")
+                Self.dropIncompleteFragments(url)
             }
             completion(.success(finished))
         }
+    }
+
+    /// Cuts a file the writer stopped writing early back to its last whole fragment.
+    ///
+    /// When the disk fills partway through a fragment's samples, AVFoundation still writes that
+    /// fragment's index where the samples stopped reaching the disk, at the start of a disk block.
+    /// The index then lists samples the file does not hold, and every export of the file fails
+    /// with -11880 (Invalid sample cursor), so audio.m4a and the fast-start copy cannot be made.
+    /// Cutting the file before that index keeps what the writer keeps when the disk fills between
+    /// fragments: every whole fragment. A file whose fragments are all whole is left as it is.
+    public static func dropIncompleteFragments(_ url: URL) {
+        guard let cut = try? MP4Boxes.firstIncompleteFragment(in: url), let handle = try? FileHandle(forWritingTo: url)
+        else { return }
+        try? handle.truncate(atOffset: cut)
+        try? handle.close()
     }
 
     private func write(_ frame: CVPixelBuffer, at time: CMTime, captured: Bool) {
