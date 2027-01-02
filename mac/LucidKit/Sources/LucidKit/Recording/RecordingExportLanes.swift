@@ -140,9 +140,11 @@ final class VideoLane: ExportLane, @unchecked Sendable {
     private func write(_ piece: (sample: CMSampleBuffer, time: CMTime, from: Double, to: Double)) throws {
         guard let frame = piece.sample.imageBuffer else { return }
         let time = piece.time
-        let rendered = try RecordingExporter.render(
-            frame, annotations: annotations, from: piece.from, to: piece.to, pool: adaptor.pixelBufferPool,
-            frames: frames, map: map)
+        let rendered = try RecordingExporter.encodable(
+            try RecordingExporter.render(
+                frame, annotations: annotations, from: piece.from, to: piece.to, pool: adaptor.pixelBufferPool,
+                frames: frames, map: map),
+            pool: adaptor.pixelBufferPool)
         guard adaptor.append(rendered, withPresentationTime: time) else {
             throw RecordingExporter.Failure.writer("a frame was refused")
         }

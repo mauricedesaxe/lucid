@@ -187,6 +187,18 @@ public enum RecordingExporter {
         return out
     }
 
+    /// `frame` as the writer can encode it. The writer converts only frames backed by an IOSurface, and the reader
+    /// hands out one without where a sped-up section ends on a recorded frame, so such a frame is copied into a
+    /// frame from `pool`, with its colour tags.
+    static func encodable(_ frame: CVPixelBuffer, pool: CVPixelBufferPool?) throws -> CVPixelBuffer {
+        guard CVPixelBufferGetIOSurface(frame) == nil else { return frame }
+        guard let image = cgImage(frame), let pool, let copy = draw(image, pool: pool) else {
+            throw Failure.writer("a frame could not be copied")
+        }
+        CVBufferPropagateAttachments(frame, copy)
+        return copy
+    }
+
     /// Copies a 32BGRA frame's pixels into an sRGB image.
     static func cgImage(_ frame: CVPixelBuffer) -> CGImage? {
         CVPixelBufferLockBaseAddress(frame, .readOnly)
