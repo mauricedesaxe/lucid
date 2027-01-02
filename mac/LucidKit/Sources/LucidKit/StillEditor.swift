@@ -60,7 +60,10 @@ public final class StillEditorModel {
         var marks: [StillMark]
     }
 
-    public init(item: LibraryItem, library: CaptureLibrary, store: StillStyleStore = StillStyleStore(), wallpaper: CGImage? = nil) {
+    public init(
+        item: LibraryItem, library: CaptureLibrary, store: StillStyleStore = StillStyleStore(),
+        wallpaper: CGImage? = nil
+    ) {
         self.item = item
         self.library = library
         self.store = store
@@ -77,7 +80,8 @@ public final class StillEditorModel {
         do {
             marks = try StillAnnotations.read(for: item.url)?.marks ?? []
         } catch {
-            marksProblem = "Lucid could not read the marks saved for this screenshot. Marking, copy and export are off, and that file is left as it is."
+            marksProblem =
+                "Lucid could not read the marks saved for this screenshot. Marking, copy and export are off, and that file is left as it is."
         }
         scheduleRender()
     }
@@ -120,7 +124,9 @@ public final class StillEditorModel {
         Task.detached(priority: .userInitiated) { [weak self] in
             let crop = crop ?? StillRenderer.balanceCrop(source)
             let redacted = reuse ?? StillMarkRenderer.burn(next.marks, into: source)
-            let still = redacted.flatMap { Self.render($0, crop: crop, style: next.style, scale: scale, wallpaper: wallpaper) }
+            let still = redacted.flatMap {
+                Self.render($0, crop: crop, style: next.style, scale: scale, wallpaper: wallpaper)
+            }
             await self?.finish(still, input: next, crop: crop, redacted: redacted)
         }
     }
@@ -135,10 +141,13 @@ public final class StillEditorModel {
         startNextRender()
     }
 
-    nonisolated static func render(_ redacted: RedactedImage, crop: BalanceCrop?, style: StillStyle, scale: CGFloat, wallpaper: CGImage?) -> StyledStill? {
+    nonisolated static func render(
+        _ redacted: RedactedImage, crop: BalanceCrop?, style: StillStyle, scale: CGFloat, wallpaper: CGImage?
+    ) -> StyledStill? {
         let crop = style.balance ? crop : nil
         return StillRenderer.balanced(redacted, crop: crop).flatMap {
-            StillRenderer.render(card: $0, cardOrigin: crop?.cardOrigin ?? .zero, scale: scale, style: style, wallpaper: wallpaper)
+            StillRenderer.render(
+                card: $0, cardOrigin: crop?.cardOrigin ?? .zero, scale: scale, style: style, wallpaper: wallpaper)
         }
     }
 
@@ -157,7 +166,9 @@ public final class StillEditorModel {
         let crop = crop
         return await Task.detached(priority: .userInitiated) {
             StillMarkRenderer.burn(input.marks, into: source).flatMap {
-                Self.render($0, crop: crop ?? StillRenderer.balanceCrop(source), style: input.style, scale: scale, wallpaper: wallpaper)
+                Self.render(
+                    $0, crop: crop ?? StillRenderer.balanceCrop(source), style: input.style, scale: scale,
+                    wallpaper: wallpaper)
             }
         }.value
     }
@@ -203,7 +214,9 @@ public final class StillEditorModel {
 
     private func save() {
         guard let source else { return }
-        let annotations = StillAnnotations(image: AnnotatedImage(name: item.url.lastPathComponent, width: source.width, height: source.height), marks: marks)
+        let annotations = StillAnnotations(
+            image: AnnotatedImage(name: item.url.lastPathComponent, width: source.width, height: source.height),
+            marks: marks)
         do {
             try library.saveAnnotations(annotations, for: item)
         } catch {
@@ -247,7 +260,8 @@ public final class StillEditorModel {
         guard let rendered else { return nil }
         let point = rendered.sourcePoint(forCanvas: point)
         // Kept on the part of the screenshot the card shows, so no mark lands where it would never be drawn.
-        let shown = rendered.cardSourceRect.intersection(CGRect(x: 0, y: 0, width: imageSize.width, height: imageSize.height))
+        let shown = rendered.cardSourceRect.intersection(
+            CGRect(x: 0, y: 0, width: imageSize.width, height: imageSize.height))
         let x = min(max(point.x, shown.minX), shown.maxX)
         let y = min(max(point.y, shown.minY), shown.maxY)
         return NormalizedPoint(x: x / Double(imageSize.width), y: y / Double(imageSize.height))
@@ -255,7 +269,8 @@ public final class StillEditorModel {
 
     /// The canvas pixel over a screenshot point, in the current render.
     public func canvasPoint(for point: NormalizedPoint) -> CGPoint? {
-        rendered?.canvasPoint(forSource: CGPoint(x: point.x * Double(imageSize.width), y: point.y * Double(imageSize.height)))
+        rendered?.canvasPoint(
+            forSource: CGPoint(x: point.x * Double(imageSize.width), y: point.y * Double(imageSize.height)))
     }
 
     /// Starts a drag or click on the preview at a screenshot point.
@@ -301,11 +316,13 @@ public final class StillEditorModel {
             moving = nil
             draft = nil
         }
-        guard let start = dragStart else { return }
+        guard dragStart != nil else { return }
         let point = rawPoint.clamped
         switch tool {
         case .select:
-            if let moved = draft, let moving, moved != moving, let index = marks.firstIndex(where: { $0.id == moved.id }) {
+            if let moved = draft, let moving, moved != moving,
+                let index = marks.firstIndex(where: { $0.id == moved.id })
+            {
                 var next = marks
                 next[index] = moved
                 setMarks(next)
@@ -318,12 +335,13 @@ public final class StillEditorModel {
         case .text:
             let fontSize = max(14, 0.03 * Double(min(imageSize.width, imageSize.height)))
             let height = fontSize * 1.25 / Double(imageSize.height)
-            let mark = StillMark(shape: .text(textBox("Text", origin: point, height: min(height, 1)), "Text"), color: color)
+            let mark = StillMark(
+                shape: .text(textBox("Text", origin: point, height: min(height, 1)), "Text"), color: color)
             add(mark)
             tool = .select
             selection = mark.id
         default:
-            if let mark = draft, isBigEnough(mark, from: start, to: point) { add(mark) }
+            if let mark = draft, mark.isBigEnough(on: imageSize) { add(mark) }
         }
     }
 
@@ -339,17 +357,6 @@ public final class StillEditorModel {
 
     func makeMark(from start: NormalizedPoint, to end: NormalizedPoint, ink: [NormalizedPoint]) -> StillMark? {
         tool.mark(from: start, to: end, ink: ink, color: color)
-    }
-
-    /// A drag shorter than a few pixels draws nothing, so a stray click leaves no mark.
-    func isBigEnough(_ mark: StillMark, from start: NormalizedPoint, to end: NormalizedPoint) -> Bool {
-        switch mark.kind {
-        case .arrow: return pixelDistance(start, end) >= 6
-        case .ink: return mark.points.count >= 2
-        default:
-            let rect = mark.box.pixels(in: imageSize)
-            return rect.width >= 4 && rect.height >= 4
-        }
     }
 
     func pixelDistance(_ a: NormalizedPoint, _ b: NormalizedPoint) -> Double {

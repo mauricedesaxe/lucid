@@ -15,13 +15,19 @@ import Testing
         let defaults = try #require(UserDefaults(suiteName: suite))
         let store = StillStyleStore(defaults: defaults)
         let model = StillEditorModel(item: item, library: library, store: store)
-        return (model, library, item, store, {
-            try? FileManager.default.removeItem(at: folder)
-            defaults.removePersistentDomain(forName: suite)
-        })
+        return (
+            model, library, item, store,
+            {
+                try? FileManager.default.removeItem(at: folder)
+                defaults.removePersistentDomain(forName: suite)
+            }
+        )
     }
 
-    func drag(_ model: StillEditorModel, _ tool: MarkTool, from a: (Double, Double), to b: (Double, Double), via: [(Double, Double)] = []) {
+    func drag(
+        _ model: StillEditorModel, _ tool: MarkTool, from a: (Double, Double), to b: (Double, Double),
+        via: [(Double, Double)] = []
+    ) {
         model.tool = tool
         model.beginDrag(at: NormalizedPoint(x: a.0, y: a.1))
         for point in via { model.continueDrag(to: NormalizedPoint(x: point.0, y: point.1)) }
@@ -45,7 +51,8 @@ import Testing
         model.editSelected { if case .text(let box, _) = $0.shape { $0.shape = .text(box, "Still grey") } }
         model.editSelected { $0.note = "Button stays disabled" }
 
-        #expect(model.marks.map(\.kind) == [.arrow, .box, .circle, .ink, .highlight, .step, .step, .mask, .mask, .text])
+        #expect(
+            model.marks.map(\.kind) == [.arrow, .box, .circle, .ink, .highlight, .step, .step, .mask, .mask, .text])
         #expect(model.marks.compactMap(\.number) == [1, 2])
         #expect(model.marks.compactMap(\.mask) == [.solid, .pixelate])
         #expect(model.marks[3].points.count == 5)
@@ -82,6 +89,26 @@ import Testing
         #expect(try StillAnnotations.read(for: item.url)?.marks == [])
     }
 
+    /// Every drag whose ends are up to 8 pixels apart each way, or a long way apart, for each shape tool: a shape is
+    /// kept only when it is at least 4 pixels each way, an arrow only when it is at least 6 pixels long.
+    @Test func aDragTooSmallToShowAddsNoMark() throws {
+        let (model, _, _, _, cleanup) = try makeEditor()
+        defer { cleanup() }
+        let (width, height) = (Double(model.imageSize.width), Double(model.imageSize.height))
+        let offsets = [-100] + Array(-8...8) + [100]
+        for tool in [MarkTool.highlight, .box, .circle, .solidMask, .pixelateMask, .arrow] {
+            for dx in offsets {
+                for dy in offsets {
+                    drag(model, tool, from: (0.5, 0.5), to: (0.5 + Double(dx) / width, 0.5 + Double(dy) / height))
+                    let kept =
+                        tool == .arrow ? Double(dx * dx + dy * dy).squareRoot() >= 6 : abs(dx) >= 4 && abs(dy) >= 4
+                    #expect(model.marks.count == (kept ? 1 : 0), "\(tool) dragged \(dx), \(dy) pixels")
+                    if kept { model.undo() }
+                }
+            }
+        }
+    }
+
     @Test func movingAMarkStopsAtTheEdgeAndStillSavesAReadableFile() throws {
         let (model, _, item, _, cleanup) = try makeEditor()
         defer { cleanup() }
@@ -100,7 +127,8 @@ import Testing
         let item = try library.save(fixture.image, scale: fixture.scale)
         let garbage = Data("{\"schema\":\"lucid.annotations\",\"version\":2}".utf8)
         try garbage.write(to: StillAnnotations.url(for: item.url))
-        let model = StillEditorModel(item: item, library: library, store: StillStyleStore(defaults: UserDefaults(suiteName: "LucidKitTests.\(UUID().uuidString)")!))
+        let defaults = try #require(UserDefaults(suiteName: "LucidKitTests.\(UUID().uuidString)"))
+        let model = StillEditorModel(item: item, library: library, store: StillStyleStore(defaults: defaults))
         #expect(!model.canMark)
         #expect(model.marksProblem != nil)
         drag(model, .box, from: (0.1, 0.1), to: (0.3, 0.3))
@@ -114,7 +142,8 @@ import Testing
         let (model, library, item, _, cleanup) = try makeEditor()
         defer { cleanup() }
         let fixture = try Fixture.load("window-export-csv")
-        let other = try library.save(fixture.image, scale: fixture.scale, at: Date(timeIntervalSince1970: 1_798_815_999))
+        let other = try library.save(
+            fixture.image, scale: fixture.scale, at: Date(timeIntervalSince1970: 1_798_815_999))
         drag(model, .box, from: (0.1, 0.1), to: (0.3, 0.3))
         let before = library.marksRevision(for: item)
         drag(model, .circle, from: (0.5, 0.5), to: (0.7, 0.7))
@@ -132,7 +161,8 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: marks.path))
         if let trashed {
             try? FileManager.default.removeItem(at: trashed)
-            try? FileManager.default.removeItem(at: trashed.deletingLastPathComponent().appending(path: marks.lastPathComponent))
+            try? FileManager.default.removeItem(
+                at: trashed.deletingLastPathComponent().appending(path: marks.lastPathComponent))
         }
     }
 
@@ -179,7 +209,9 @@ import Testing
         let original = try #require(PixelBuffer(fixture.image))
         // The same pixels inside the mask in reverse order: the same average, different text under every block.
         var reversed = original
-        let inside = (area.y..<(area.y + area.height)).flatMap { y in (area.x..<(area.x + area.width)).map { x in (y * original.width + x) * 4 } }
+        let inside = (area.y..<(area.y + area.height)).flatMap { y in
+            (area.x..<(area.x + area.width)).map { x in (y * original.width + x) * 4 }
+        }
         for (to, from) in zip(inside, inside.reversed()) {
             reversed.bytes.replaceSubrange(to..<(to + 4), with: original.bytes[from..<(from + 4)])
         }
@@ -195,7 +227,10 @@ import Testing
     @Test func everyStepShowsItsNumber() throws {
         let image = try solidImage(width: 400, height: 200, color: RGBA(hex: 0x202020))
         let orange = RGBA(hex: 0xFF9500)
-        let boxes = [NormalizedRect(x: 0.1, y: 0.2, width: 0.1, height: 0.2), NormalizedRect(x: 0.6, y: 0.6, width: 0.1, height: 0.2)]
+        let boxes = [
+            NormalizedRect(x: 0.1, y: 0.2, width: 0.1, height: 0.2),
+            NormalizedRect(x: 0.6, y: 0.6, width: 0.1, height: 0.2),
+        ]
         let steps = try boxes.enumerated().map { index, box -> StillMark in
             StillMark(shape: .step(box, number: try #require(StepNumber(index + 1))), color: orange)
         }
@@ -224,7 +259,8 @@ import Testing
     @Test(arguments: ["region-export-csv", "window-export-csv"])
     func canvasPointsShowTheScreenshotPixelsTheyMapTo(fixture name: String) throws {
         let fixture = try Fixture.load(name)
-        let still = try #require(StillRenderer.render(fixture.image, scale: fixture.scale, style: StillStyle(cornerRadius: 0, shadow: 0)))
+        let still = try #require(
+            StillRenderer.render(fixture.image, scale: fixture.scale, style: StillStyle(cornerRadius: 0, shadow: 0)))
         let source = try #require(PixelBuffer(fixture.image))
         let canvas = try #require(PixelBuffer(still.image))
         let content = try #require(StillComposition.contentBounds(of: source)).rect
@@ -234,12 +270,16 @@ import Testing
                 let x = content.x + content.width * column / 8
                 let y = content.y + content.height * row / 8
                 let mapped = still.canvasPoint(forSource: CGPoint(x: x, y: y))
-                #expect(canvas.pixel(x: Int(mapped.x), y: Int(mapped.y)).matches(source.pixel(x: x, y: y), tolerance: 2), "\(name) \(x),\(y)")
+                #expect(
+                    canvas.pixel(x: Int(mapped.x), y: Int(mapped.y)).matches(source.pixel(x: x, y: y), tolerance: 2),
+                    "\(name) \(x),\(y)")
                 checked += 1
             }
         }
         #expect(checked == 49)
-        if name == "region-export-csv" { #expect(still.cardOrigin != .zero, "the region fixture is balanced, so the mapping goes through the crop") }
+        if name == "region-export-csv" {
+            #expect(still.cardOrigin != .zero, "the region fixture is balanced, so the mapping goes through the crop")
+        }
     }
 
     /// With balance on, a mark drawn in the card's margin is still in the card.
@@ -255,14 +295,18 @@ import Testing
             CGRect(x: b.x - crop.inset + 1, y: b.y, width: crop.inset - 2, height: b.height / 3),
             CGRect(x: b.x + b.width + 1, y: b.y, width: crop.inset - 2, height: b.height / 3),
         ]
-        let strip = try #require(strips.first { CGRect(x: 0, y: 0, width: size.width, height: size.height).contains($0) })
+        let strip = try #require(
+            strips.first { CGRect(x: 0, y: 0, width: size.width, height: size.height).contains($0) })
         let box = NormalizedRect(
             x: strip.minX / Double(size.width), y: strip.minY / Double(size.height),
             width: strip.width / Double(size.width), height: strip.height / Double(size.height)
         )
         let mark = StillMark(shape: .highlight(box), color: RGBA(hex: 0x34C759), lineWidth: 0.006)
-        let still = try #require(StillRenderer.render(fixture.image, marks: [mark], scale: fixture.scale, style: StillStyle(cornerRadius: 0, shadow: 0)))
-        let plain = try #require(StillRenderer.render(fixture.image, scale: fixture.scale, style: StillStyle(cornerRadius: 0, shadow: 0)))
+        let still = try #require(
+            StillRenderer.render(
+                fixture.image, marks: [mark], scale: fixture.scale, style: StillStyle(cornerRadius: 0, shadow: 0)))
+        let plain = try #require(
+            StillRenderer.render(fixture.image, scale: fixture.scale, style: StillStyle(cornerRadius: 0, shadow: 0)))
         let centre = still.canvasPoint(forSource: CGPoint(x: box.pixels(in: size).midX, y: box.pixels(in: size).midY))
         let marked = try #require(PixelBuffer(still.image)).pixel(x: Int(centre.x), y: Int(centre.y))
         let unmarked = try #require(PixelBuffer(plain.image)).pixel(x: Int(centre.x), y: Int(centre.y))
