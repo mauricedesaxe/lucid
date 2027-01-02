@@ -13,6 +13,11 @@ public enum RecordingExporter {
     public static let exportFile = "export.mp4"
     /// Where the export is written until it is complete, so a failed or stopped export leaves no export.mp4.
     static let partialFile = "export.partial.mp4"
+    /// How long an export may write nothing before it counts as stalled: AVFoundation's sped-up sound reader
+    /// sometimes never returns a sample, mostly under heavy load.
+    static let stallLimit: Duration = .seconds(30)
+    /// Reads a sound track's next sample; nil once it has no more.
+    typealias SoundRead = @Sendable (AVAssetReaderTrackOutput) -> CMSampleBuffer?
 
     public enum Failure: Error, Equatable, LocalizedError {
         case marksUnreadable(String)
@@ -21,6 +26,7 @@ public enum RecordingExporter {
         case cannotDraw
         case reader(String)
         case writer(String)
+        case stalled
 
         public var errorDescription: String? {
             switch self {
@@ -32,6 +38,8 @@ public enum RecordingExporter {
             case .cannotDraw: "Lucid could not draw the marks on a frame, so it stopped the export."
             case .reader(let reason): "Lucid could not read the recording: \(reason)"
             case .writer(let reason): "Lucid could not write export.mp4: \(reason)"
+            case .stalled:
+                "The export stalled twice, so Lucid stopped it. Export again, ideally while this Mac is less busy."
             }
         }
     }
@@ -63,6 +71,15 @@ public enum RecordingExporter {
     public static func export(folder: URL, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws
         -> URL
     {
+        try await export(folder: folder, progress: progress, stallLimit: stallLimit) { $0.copyNextSampleBuffer() }
+    }
+
+    /// Exports as above, trying once more when the first try stalls, writing nothing for `stallLimit`; each sound
+    /// sample is read with `readSound`.
+    static func export(
+        folder: URL, progress: @escaping @Sendable (Double) -> Void, stallLimit: Duration,
+        readSound: @escaping SoundRead
+    ) async throws -> URL {
         let annotations = try marks(in: folder)
         let source = AVURLAsset(url: folder.appending(path: RecordingPackager.videoFile))
         let duration = try await length(of: source)
@@ -70,22 +87,29 @@ public enum RecordingExporter {
         let frames = StudioFrames(edit: edit, track: CursorTrack.read(in: folder), duration: duration)
         let partial = folder.appending(path: partialFile)
         let output = folder.appending(path: exportFile)
-        try? FileManager.default.removeItem(at: partial)
         do {
             let map = StudioTimeMap(edit: edit, duration: duration)
+            let job: ExportJob
             if !edit.changesTime {
-                try await ExportJob(
+                job = ExportJob(
                     asset: source, destination: partial, annotations: annotations, decodesSound: false,
-                    spedUp: nil, frames: frames.isPlain ? nil : frames, map: map, progress: progress
-                ).run()
+                    spedUp: nil, frames: frames.isPlain ? nil : frames, map: map, stallLimit: stallLimit,
+                    readSound: readSound, progress: progress)
             } else {
                 let marks = annotations.map(map.mapped)
-                try await ExportJob(
+                job = ExportJob(
                     asset: try await StudioComposition.make(from: source, map: map), destination: partial,
                     annotations: marks, decodesSound: true,
                     spedUp: frameRate(in: folder).flatMap { SpedUpFrames(map: map, frameRate: $0, marks: marks) },
-                    frames: frames.isPlain ? nil : frames, map: map, progress: progress
-                ).run()
+                    frames: frames.isPlain ? nil : frames, map: map, stallLimit: stallLimit,
+                    readSound: readSound, progress: progress)
+            }
+            do {
+                try? FileManager.default.removeItem(at: partial)
+                try await job.run()
+            } catch Failure.stalled {
+                try? FileManager.default.removeItem(at: partial)
+                try await job.run()
             }
             try? FileManager.default.removeItem(at: output)
             try FileManager.default.moveItem(at: partial, to: output)
@@ -245,14 +269,16 @@ private final class ExportJob: @unchecked Sendable {
     let frames: StudioFrames?
     let map: StudioTimeMap
     let progress: @Sendable (Double) -> Void
+    let stallLimit: Duration
+    let readSound: RecordingExporter.SoundRead
 
     /// Frames a second drawn over a held frame while the output moves.
     static let motionRate: Int32 = 30
 
     init(
         asset: AVAsset, destination: URL, annotations: RecordingAnnotations?, decodesSound: Bool,
-        spedUp: SpedUpFrames?, frames: StudioFrames?, map: StudioTimeMap,
-        progress: @escaping @Sendable (Double) -> Void
+        spedUp: SpedUpFrames?, frames: StudioFrames?, map: StudioTimeMap, stallLimit: Duration,
+        readSound: @escaping RecordingExporter.SoundRead, progress: @escaping @Sendable (Double) -> Void
     ) {
         self.asset = asset
         self.destination = destination
@@ -261,6 +287,8 @@ private final class ExportJob: @unchecked Sendable {
         self.spedUp = spedUp
         self.frames = frames
         self.map = map
+        self.stallLimit = stallLimit
+        self.readSound = readSound
         self.progress = progress
     }
 
@@ -366,23 +394,30 @@ private final class ExportJob: @unchecked Sendable {
         guard writer.startWriting() else { throw Failure.writer(writer.error?.localizedDescription ?? "cannot start") }
         writer.startSession(atSourceTime: .zero)
 
+        let watch = ExportWatch()
         let video = VideoLane(
             output: videoOut, input: videoIn, adaptor: adaptor, annotations: annotations, spedUp: spedUp, end: end,
-            progress: progress)
+            watch: watch, progress: progress)
         video.frames = frames
         video.map = map
         video.motionRate = moves ? Self.motionRate : nil
         let sounds = audio.enumerated().map { index, lane in
-            AudioLane(output: lane.0, input: lane.1, label: "audio\(index)")
+            AudioLane(output: lane.0, input: lane.1, label: "audio\(index)", watch: watch, read: readSound)
         }
+        let lanes: [ExportLane] = [video] + sounds
+        let stallLimit = stallLimit
         do {
-            // When one lane fails, the group stops the others and waits for them before the writer is cancelled.
+            // When one lane fails, the group stops the others and waits for them before the writer is cancelled. A
+            // stall ends every lane at once instead, without waiting for the queue a stuck read holds.
             try await withThrowingTaskGroup(of: Void.self) { group in
-                group.addTask { try await video.pump() }
-                for sound in sounds {
-                    group.addTask { try await sound.pump() }
+                for lane in lanes {
+                    group.addTask { try await lane.pump() }
                 }
-                try await group.waitForAll()
+                group.addTask { try await watch.stop(lanes, after: stallLimit) }
+                for _ in lanes {
+                    try await group.next()
+                }
+                group.cancelAll()
             }
         } catch {
             reader.cancelReading()

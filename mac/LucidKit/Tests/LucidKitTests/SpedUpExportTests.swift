@@ -97,19 +97,81 @@ import Testing
         return try #require(buffer)
     }
 
-    /// A section sped up 1.5 times from 4.2 to 9 s ends on a recorded frame, and the reader hands that frame out a
-    /// microsecond before the section's end without an IOSurface. The writer could not encode it, failed, and refused
-    /// the next sound sample, so the export stopped with "a sound sample was refused".
-    @Test func aSpedUpSectionEndingOnARecordedFrameExportsWithItsSound() async throws {
+    /// A folder holding the clip with a section sped up 1.5 times from 4.2 to 9 s, and the export's length.
+    static func spedUpFolder() async throws -> (URL, Double) {
         let folder = FileManager.default.temporaryDirectory.appending(path: "LucidSpedUp-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try await Self.writeClip(to: folder.appending(path: RecordingPackager.videoFile))
+        try await writeClip(to: folder.appending(path: RecordingPackager.videoFile))
         let edit = StudioEdit(speeds: [SpeedSpan(span: TimeSpan(start: 4.2, end: 9), rate: 1.5)])
         var project = StudioProject(video: RecordingPackager.videoFile)
         project.commit(edit, change: "Speed up")
         try project.write(in: folder)
-        let length = StudioTimeMap(edit: edit, duration: Self.seconds).outputDuration
+        return (folder, StudioTimeMap(edit: edit, duration: seconds).outputDuration)
+    }
+
+    /// Sound reads that never return for the first `stalls` readers, as AVFoundation's sped-up sound reader
+    /// sometimes does under load; `release()` lets the held reads return.
+    final class StallingSound: @unchecked Sendable {
+        private let lock = NSLock()
+        private var readers: [ObjectIdentifier] = []
+        private let held = DispatchSemaphore(value: 0)
+        let stalls: Int
+
+        init(stalls: Int) { self.stalls = stalls }
+
+        func read(_ output: AVAssetReaderTrackOutput) -> CMSampleBuffer? {
+            let index = lock.withLock {
+                let id = ObjectIdentifier(output)
+                if !readers.contains(id) { readers.append(id) }
+                return readers.firstIndex(of: id) ?? 0
+            }
+            guard index < stalls else { return output.copyNextSampleBuffer() }
+            held.wait()
+            held.signal()
+            return nil
+        }
+
+        func release() { held.signal() }
+    }
+
+    /// An export whose sound read never returns stopped nowhere and the studio waited for it forever; it now ends
+    /// as stalled after a second try, and leaves no export behind.
+    @Test func anExportWhoseSoundNeverComesEndsAsStalled() async throws {
+        let (folder, _) = try await Self.spedUpFolder()
+        let sound = StallingSound(stalls: 2)
+        defer {
+            sound.release()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        await #expect(throws: RecordingExporter.Failure.stalled) {
+            try await RecordingExporter.export(
+                folder: folder, progress: { _ in }, stallLimit: .seconds(2), readSound: sound.read)
+        }
+        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        #expect(!left.contains(RecordingExporter.exportFile) && !left.contains(RecordingExporter.partialFile))
+    }
+
+    /// An export whose first try stalls finishes on its second, with its sound. Its limit leaves the healthy
+    /// second try room on a busy Mac.
+    @Test func anExportThatStallsOnceFinishesOnItsSecondTry() async throws {
+        let (folder, length) = try await Self.spedUpFolder()
+        let sound = StallingSound(stalls: 1)
+        defer {
+            sound.release()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let url = try await RecordingExporter.export(
+            folder: folder, progress: { _ in }, stallLimit: .seconds(10), readSound: sound.read)
+        let track = try #require(try await AVURLAsset(url: url).loadTracks(withMediaType: .audio).first)
+        #expect(abs(try await track.load(.timeRange).end.seconds - length) < 0.05)
+    }
+
+    /// A section sped up 1.5 times from 4.2 to 9 s ends on a recorded frame, and the reader hands that frame out a
+    /// microsecond before the section's end without an IOSurface. The writer could not encode it, failed, and refused
+    /// the next sound sample, so the export stopped with "a sound sample was refused".
+    @Test func aSpedUpSectionEndingOnARecordedFrameExportsWithItsSound() async throws {
+        let (folder, length) = try await Self.spedUpFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
 
         let asset = AVURLAsset(url: try await RecordingExporter.export(folder: folder))
         #expect(abs(try await asset.load(.duration).seconds - length) < 0.05)
